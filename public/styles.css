@@ -419,3 +419,29 @@ button.chip.open:hover{border-style:solid}
 #tip .tip-bad{color:var(--low);font-weight:600;margin-bottom:4px}
 #tip i{color:var(--muted)}
 .dragging #tip{display:none}
+
+/* class-search filters */
+.filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 16px; margin: 0 0 10px; }
+.filters .tb select { min-width: 160px; max-width: 100%; }
+.res .tag { margin: 4px 6px 0 0; }
+.res { align-items: flex-start; }
+
+/* graduation progress */
+.progress { max-width: 1000px; }
+.progress .lede { font-size: var(--fs-lead); margin: 8px 0 24px; }
+.pies { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 24px; }
+.card h2 { font-size: var(--fs-lg); margin-bottom: 14px; }
+.pierow { display: flex; align-items: center; gap: 28px; flex-wrap: wrap; }
+.legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; flex: 1; min-width: 180px; }
+.legend li { display: grid; grid-template-columns: 16px 1fr auto; gap: 10px; align-items: center; font-size: var(--fs-sm); }
+.sw { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(19, 41, 75, .25); }
+.sec { font-size: var(--fs-lg); margin: 32px 0 12px; }
+.caplist { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 8px; }
+.cap { display: grid; grid-template-columns: 16px 1fr auto; gap: 14px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 16px; min-height: 56px; }
+.capn { display: flex; flex-direction: column; min-width: 0; }
+.capn small { color: var(--muted); font-size: var(--fs-sm); }
+.cap.open .capn small { color: var(--low); font-weight: 600; }
+.who .name { font-weight: 600; margin-right: 8px; }
+.pcard { max-width: 620px; }
+.legend .tot { border-top: 1px solid var(--line); padding-top: 8px; color: var(--muted); }
