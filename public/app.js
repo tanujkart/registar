@@ -1,4 +1,5 @@
-// RegiSTAR: Semester Scheduler. Uses real sections scraped from UNC Class Search (see scrape/scrape.js).
+import { termLabel, termOrder, termsBetween, parseReq, missingPrereqs, pattern, offerProblem } from './planner.js';
+// RegiSTAR: Semester Scheduler + 4-year planner. Uses real sections scraped from UNC Class Search (see scrape/scrape.js).
 const KEY = 'registar.sched.v1';
 const TERMS = [{ key: '2027S', label: 'Spring 2027', file: 'data/sections-2027S.json' }];
 const PALETTE = ['#13294b', '#2f6f99', '#456f4c', '#9a512b', '#74578a', '#7a6a1f', '#4f5a63', '#8a3b5a'];
@@ -28,11 +29,19 @@ const SAMPLES = {
       { id: 'ENGL 105', credits: 3 }, { id: 'MATH 231', credits: 4 }, { id: 'COMP 110', credits: 3 }, { id: 'MATH 232', credits: 4 },
       { id: 'PSYC 101', credits: 3 }, { id: 'PHIL 101', credits: 3 }, { id: 'ECON 101', credits: 4 }, { id: 'COMP 210', credits: 3 },
       { id: 'MATH 233', credits: 4 }, { id: 'STOR 155', credits: 3 }, { id: 'ARTH 151', credits: 3 },
-      { id: 'IDST 101', credits: 1 }, { id: 'IDST 111L', credits: 1 },
+      { id: 'IDST 101', credits: 1 }, { id: 'IDST 111L', credits: 1 }, { id: 'COMP 211', credits: 3 },
     ],
     inProgress: ['COMP 283', 'COMP 301', 'MATH 347', 'STOR 435', 'HIST 128'],
     picks: ['COMP 311', 'COMP 455', 'COMP 380', 'COMP 550', 'STOR 455', 'STOR 565', 'ECON 410', 'MUSC 121', 'PHYS 118', 'POLI 150', 'COMM 140'],
     must: ['COMP 311', 'COMP 455'],
+    start: 2025, grad: '2029S',
+    plan: {
+      '2027S': ['COMP 311', 'COMP 455', 'STOR 455', 'ECON 410', 'MUSC 121'],
+      '2027F': ['COMP 550', 'COMP 426', 'COMP 520', 'PHYS 118', 'POLI 150'],
+      '2028S': ['COMP 530', 'COMP 423', 'COMP 560', 'ANTH 101', 'LFIT 102'],
+      '2029S': ['COMP 523', 'COMP 431', 'DATA 120', 'ARTS 103', 'COMM 140'],
+    },
+    abroad: { '2028F': 15 },
   },
   jordan: {
     id: 'jordan', name: 'Jordan Reyes', year: 'First-year', major: 'biology-major-bs',
@@ -41,6 +50,16 @@ const SAMPLES = {
     inProgress: ['CHEM 101', 'MATH 231', 'PSYC 210', 'HIST 128'],
     picks: ['CHEM 102', 'MATH 232', 'SOCI 101', 'DRAM 120', 'BIOL 103', 'PSYC 245', 'LING 101', 'ANTH 102', 'COMM 140', 'POLI 150', 'SPAN 101'],
     must: ['CHEM 102', 'MATH 232'],
+    start: 2026, grad: '2030S',
+    plan: {
+      '2027S': ['CHEM 102', 'MATH 232', 'BIOL 103', 'SOCI 101', 'DRAM 120'],
+      '2027F': ['BIOL 104', 'CHEM 261', 'PHYS 118', 'ANTH 101', 'LFIT 102'],
+      '2028S': ['BIOL 260', 'BIOL 220', 'CHEM 262', 'STOR 120', 'POLI 150'],
+      '2028F': ['BIOL 240', 'BIOL 250', 'BIOL 422', 'COMM 140', 'ARTS 103'],
+      '2029S': ['BIOL 440', 'BIOL 449', 'BIOL 430', 'DATA 120', 'AAAD 101'],
+      '2030S': ['BIOL 434', 'BIOL 445', 'BIOL 443', 'ANTH 147'],
+    },
+    abroad: { '2029F': 15 },
   },
 };
 // Requirements we can check from UNC's catalog attributes (IDEAs in Action, 2026 catalog).
@@ -69,6 +88,8 @@ let MAJORS = null;     // majors.json: { slug: { title, items } }
 let CAT = null;        // catalog.json: { courses: { id: { g: [gen-ed codes], req } } }
 let DATA = null;       // { term, scrapedAt, courses: {id: {id,name,secs:[...]}}, list: [course] }
 let loadError = '';
+let FALL = new Set(), SPRING = new Set(), EXACT = {}, OFFER_IDS = [];   // course ids with a section in Fall 2026 / Spring 2027
+const NAMES = {}, FALL_HOURS = {};
 
 function parseMeeting(sched) {
   const m = /^([A-Z]+) (\d\d):(\d\d) ([AP])M-(\d\d):(\d\d) ([AP])M$/.exec(sched || '');
@@ -104,17 +125,20 @@ async function load() {
     try { const cr = await fetch('data/catalog.json'); if (cr.ok) CAT = (await cr.json()).courses; } catch { /* focus filter stays off */ }
     try { const mr = await fetch('data/majors.json'); if (mr.ok) MAJORS = (await mr.json()).majors; } catch { /* major requirements stay off */ }
     st.picks = st.picks.filter((id) => courses[id]); st.must = st.must.filter((id) => courses[id]); // only classes with Spring sections
+    try { const fr = await fetch('data/sections-2026F.json'); if (fr.ok) { const fj = await fr.json(); FALL = new Set(fj.sections.map((x) => x.id)); for (const x of fj.sections) if (!NAMES[x.id]) NAMES[x.id] = x.name; for (const x of fj.sections) if (!FALL_HOURS[x.id] && parseFloat(x.hours)) FALL_HOURS[x.id] = parseFloat(x.hours); } } catch { /* offering pattern falls back to Spring only */ }
+    SPRING = new Set(list.map((c) => c.id)); EXACT = { '2027S': SPRING, ...(FALL.size ? { '2026F': FALL } : {}) };
+    OFFER_IDS = [...new Set([...FALL, ...SPRING])];
     if (CAT) for (const c of list) if (CAT[c.id]?.n) c.name = CAT[c.id].n; // full catalog titles beat Class Search abbreviations
   } catch (e) { loadError = String(e.message || e); }
 }
 
 /* ---------- state ---------- */
-const blank = () => ({ student: null, tab: 'sched', picks: [], must: [], pins: {}, prefs: { earliest: 480, noFri: false, full: true, credMin: 12, credMax: 18, minRating: 0, sort: 'gaps' } });
+const blank = () => ({ student: null, tab: 'sched', plan: { terms: {}, abroad: {} }, picks: [], must: [], pins: {}, prefs: { earliest: 480, noFri: false, full: true, credMin: 12, credMax: 18, minRating: 0, sort: 'gaps' } });
 let st = (() => {
-  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.picks)) return { ...blank(), ...s, prefs: { ...blank().prefs, ...s.prefs } }; } catch { /* fall through */ }
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.picks)) return { ...blank(), ...s, plan: { terms: {}, abroad: {}, ...s.plan }, prefs: { ...blank().prefs, ...s.prefs } }; } catch { /* fall through */ }
   return blank();
 })();
-const ui = { sel: '', alt: 0, with: [], limit: 40, open: null, only: null, noteUndo: null, q: '', subj: '', fc: '', day: 'M', saveError: false };
+const ui = { add: null, pq: '', preq: '', pall: false, sel: '', alt: 0, with: [], limit: 40, open: null, only: null, noteUndo: null, q: '', subj: '', fc: '', day: 'M', saveError: false };
 function save() { try { localStorage.setItem(KEY, JSON.stringify(st)); ui.saveError = false; } catch { ui.saveError = true; } }
 
 /* ---------- scheduling ---------- */
@@ -198,7 +222,7 @@ function generate() {
 
 /* ---------- search ---------- */
 const focusOf = (id) => (CAT?.[id]?.g || []).filter((g) => FOCUS[g]);
-const codesOf = (id) => CAT?.[id]?.g || [];
+const codesOf = (id) => (id.startsWith('ABROAD ') ? ['HI-ABROAD'] : CAT?.[id]?.g || []);
 const meets = (id, key) => { const r = REQS.find((x) => x.key === key); return !!r && codesOf(id).some((g) => r.codes.includes(g)); };
 const filtersOn = () => !!(ui.subj || ui.fc || ui.only);
 function search(q) {
@@ -244,8 +268,11 @@ function filtersHtml() {
 }
 
 /* ---------- graduation progress ---------- */
-const courseName = (id) => DATA.courses[id]?.name || CAT?.[id]?.n || id;
+const isAbroad = (id) => id.startsWith('ABROAD ');
+const courseName = (id) => (isAbroad(id) ? 'Study abroad semester' : DATA.courses[id]?.name || CAT?.[id]?.n || NAMES[id] || id);
 function courseCredits(id) {
+  if (isAbroad(id)) return st.plan.abroad[id.slice(7)] || 0;
+  if (!DATA.courses[id] && FALL_HOURS[id] && !CAT?.[id]?.c) return FALL_HOURS[id];
   const sec = DATA.courses[id]?.secs.find((x) => x.hours);
   if (sec) return sec.hours;
   return parseFloat(CAT?.[id]?.c) || 3;
@@ -290,7 +317,7 @@ function matchSlots(slots, ids, taken) {
 }
 function progress() {
   const sm = studentOf();
-  const done = sm.completed.map((c) => c.id), inprog = sm.inProgress, planned = st.picks.filter((id) => !done.includes(id) && !inprog.includes(id));
+  const done = sm.completed.map((c) => c.id), inprog = sm.inProgress, planned = [...termsBetween('2026F', sm.grad).flatMap((k) => [...(st.plan.terms[k] || []), ...(Object.hasOwn(st.plan.abroad, k) ? ['ABROAD ' + k] : [])])].filter((id) => !done.includes(id) && !inprog.includes(id));
   const cr = (ids, list) => ids.reduce((n, id) => n + (list?.find?.((c) => c.id === id)?.credits ?? courseCredits(id)), 0);
   const credits = { done: cr(done, sm.completed), inprog: cr(inprog), planned: cr(planned) };
   const run = (slots) => {
@@ -300,7 +327,7 @@ function progress() {
   const maj = majorSlots();
   return { credits, reqs: [...run(REQS), ...run(maj.slots)], untracked: maj.untracked, majorTitle: maj.title };
 }
-const STATUS = { done: ['Completed', '#13294b'], inprog: ['In progress this semester', '#2f6f99'], planned: ['In your Spring 2027 schedule', '#8bbcdc'], open: ['Still to go', '#e6e1d5'] };
+const STATUS = { done: ['Completed', '#13294b'], inprog: ['In progress this semester', '#2f6f99'], planned: ['In your 4-year plan', '#8bbcdc'], open: ['Still to go', '#e6e1d5'] };
 function pie(parts, label) {
   const total = parts.reduce((n, p) => n + p.v, 0) || 1, R = 80;
   let ang = -Math.PI / 2;
@@ -317,7 +344,7 @@ function renderProgress() {
   const sm = studentOf(), p = progress();
   const n = (s, list = p.reqs) => list.filter((x) => x.status === s).length, total = p.reqs.length;
   const gen = p.reqs.filter((x) => !x.major), maj = p.reqs.filter((x) => x.major);
-  const label = `Graduation requirements: ${n('done')} of ${total} completed, ${n('inprog')} in progress, ${n('planned')} in your Spring 2027 schedule, ${n('open')} still to go`;
+  const label = `Graduation requirements: ${n('done')} of ${total} completed, ${n('inprog')} in progress, ${n('planned')} in your plan, ${n('open')} still to go`;
   const groups = [...new Set(p.reqs.map((r) => r.group))];
   const cr = p.credits, haveCr = cr.done + cr.inprog + cr.planned;
   const seg = (k, v) => (v ? `<span style="flex:${v};background:${STATUS[k][1]}"></span>` : '');
@@ -335,8 +362,8 @@ function renderProgress() {
         <p class="heroSub">${n('open') ? `${n('open')} still need a class.` : 'Every tracked requirement has a class.'}</p>
         <div class="chips"><span class="chip2">General education <b>${n('done', gen)} of ${gen.length}</b></span>${maj.length ? `<span class="chip2">Major <b>${n('done', maj)} of ${maj.length}</b></span>` : ''}</div>
         <ul class="legend">${['done', 'inprog', 'planned', 'open'].map((k) => `<li><span class="sw" style="background:${STATUS[k][1]}" aria-hidden="true"></span><span>${STATUS[k][0]}</span><b>${n(k)}</b></li>`).join('')}</ul>
-        <div class="crbar" role="img" aria-label="Credits: ${cr.done} completed, ${cr.inprog} in progress, ${cr.planned} scheduled, ${cr.open} to go, out of ${REQUIRED_CREDITS}">${seg('done', cr.done)}${seg('inprog', cr.inprog)}${seg('planned', cr.planned)}${seg('open', Math.max(0, REQUIRED_CREDITS - haveCr))}</div>
-        <p class="crtext">${haveCr} of ${REQUIRED_CREDITS} credits counting this semester and Spring 2027</p></div></section>
+        <div class="crbar" role="img" aria-label="Credits: ${cr.done} completed, ${cr.inprog} in progress, ${cr.planned} planned, ${cr.open} to go, out of ${REQUIRED_CREDITS}">${seg('done', cr.done)}${seg('inprog', cr.inprog)}${seg('planned', cr.planned)}${seg('open', Math.max(0, REQUIRED_CREDITS - haveCr))}</div>
+        <p class="crtext">${haveCr} of ${REQUIRED_CREDITS} credits counting this semester and your plan</p></div></section>
     ${groups.map((g) => { const rs = p.reqs.filter((r) => r.group === g), d = rs.filter((r) => r.status === 'done').length; return `<div class="ghead"><h2 class="sec">${esc(g)}</h2><span class="gcount">${d} of ${rs.length} done</span></div><ul class="caplist">${rs.map((x) => `<li class="cap ${x.status}"><span class="capn"><span class="pill ${x.status}">${STATUS[x.status][0]}</span><b>${esc(x.name)}</b><small>${detail(x)}</small>${alt(x)}</span>${x.status === 'open' ? `<button class="btn small" data-act="${x.major ? 'findmaj' : 'findfc'}" data-id="${x.key}">Find classes</button>` : ''}</li>`).join('')}</ul>`; }).join('')}
     <div class="ghead"><h2 class="sec">Not tracked yet</h2></div>
     <p class="muted">${[...NOT_TRACKED, ...p.untracked].map(esc).join(' · ')}</p>
@@ -450,11 +477,127 @@ function renderApp() {
     <div class="pane">${resultsPane(g)}</div></div>`;
 }
 
+/* ---------- 4-year planner ---------- */
+const termsAll = () => termsBetween('2026F', studentOf().grad);
+const planOf = (k) => st.plan.terms[k] || [];
+const isAb = (k) => Object.hasOwn(st.plan.abroad, k);   // credits may still be blank (null)
+const abroadIn = (k) => st.plan.abroad[k] || 0;
+const editable = (k) => termOrder(k) > termOrder('2026F');
+function priorSet(k) {
+  const sm = studentOf(), s = new Set(sm.completed.map((c) => c.id));
+  if (termOrder(k) > termOrder('2026F')) sm.inProgress.forEach((id) => s.add(id));
+  for (const t of termsAll()) if (termOrder(t) < termOrder(k)) planOf(t).forEach((id) => s.add(id));
+  return s;
+}
+function termOfPlanned(id) { return termsAll().find((t) => planOf(t).includes(id)); }
+function prereqIssue(id, k) {
+  const req = parseReq(CAT?.[id]?.req), miss = missingPrereqs(req, priorSet(k), new Set(planOf(k).filter((x) => x !== id)));
+  if (!miss.length) return null;
+  const late = [];
+  for (const part of miss) for (const m of part.split(' or ')) { const t = termOfPlanned(m); if (t && termOrder(t) >= termOrder(k)) late.push(`${m} is planned for ${termLabel(t)}, which is too late`); }
+  return { kind: 'prereq', msg: `Needs ${miss.join(', ')} first${req.soft ? ' (unless the instructor gives permission)' : ''}.${late.length ? ' ' + late.join('; ') + '.' : ''}` };
+}
+function planIssues(id, k) {
+  const out = [], pr = prereqIssue(id, k);
+  if (pr) out.push(pr);
+  const o = offerProblem(id, k, FALL, SPRING, EXACT); if (o) out.push(o);
+  return out;
+}
+const offerTag = (id) => { const p = pattern(id, FALL, SPRING); return p === 'both' ? ['Fall & Spring', 'both'] : p === 'F' ? ['Fall only', 'one'] : p === 'S' ? ['Spring only', 'one'] : ['Schedule unknown', 'unk']; };
+function termCredits(k) {
+  if (k === '2026F') return studentOf().inProgress.reduce((n, id) => n + courseCredits(id), 0);
+  return isAb(k) ? abroadIn(k) : planOf(k).reduce((n, id) => n + courseCredits(id), 0);
+}
+function planWarnings() {
+  let n = 0;
+  for (const k of termsAll()) if (editable(k)) { for (const id of planOf(k)) n += planIssues(id, k).length; const c = termCredits(k); if (planOf(k).length && (c < 12 || c > 18)) n++; }
+  return n;
+}
+function planSearch(k, q) {
+  const raw = q.trim().toLowerCase(), key = raw.replace(/\s/g, ''), words = raw.split(/\s+/).filter(Boolean);
+  const season = k.endsWith('F') ? 'F' : 'S', have = priorSet(k), planned = new Set(termsAll().flatMap(planOf));
+  const slot = ui.preq ? progress().reqs.find((r) => r.key === ui.preq) : null;
+  if (!raw && !slot) return { hits: [], total: 0 };
+  const out = [];
+  for (const id of OFFER_IDS) {
+    if (have.has(id) || planned.has(id) || studentOf().inProgress.includes(id)) continue;
+    const name = courseName(id).toLowerCase(), ck = id.replace(/\s/g, '').toLowerCase(), pt = pattern(id, FALL, SPRING);
+    if (!ui.pall && pt !== 'both' && pt !== season) continue;
+    if (slot && !slotFits(slot, id)) continue;
+    let score = 1;
+    if (raw) {
+      score = 0;
+      if (ck === key) score = 5; else if (ck.startsWith(key)) score = 4; else if (ck.includes(key)) score = 2;
+      else if (words.every((w) => name.includes(w))) score = name.startsWith(raw) ? 3 : 1;
+    }
+    if (score) out.push([score, id]);
+  }
+  out.sort((a, b) => b[0] - a[0] || a[1].localeCompare(b[1], undefined, { numeric: true }));
+  return { hits: out.slice(0, 8).map((x) => x[1]), total: out.length };
+}
+function planResultsHtml() {
+  const k = ui.add; if (!k) return '';
+  const { hits, total } = planSearch(k, ui.pq);
+  if (!ui.pq.trim() && !ui.preq) return '<p class="addmsg">Type a class code or name, or pick a requirement to see classes that fill it.</p>';
+  if (!total) return `<p class="addmsg">No class found${ui.pall ? '' : ` offered in the ${k.endsWith('F') ? 'fall' : 'spring'}`}. ${ui.pall ? '' : 'Try “Include classes not usually offered this season”.'}</p>`;
+  const rows = hits.map((id) => {
+    const [t, cls] = offerTag(id), pr = prereqIssue(id, k) ;
+    return `<button class="res" data-act="padd" data-id="${esc(id)}" data-term="${k}"><span><b>${esc(id)}</b> ${esc(courseName(id))}<br><span class="tag ${cls}">${t}</span>${pr ? ` <span class="tag warn">${esc(pr.msg.split('.')[0])}</span>` : ''}</span><small>${courseCredits(id)} cr</small></button>`;
+  }).join('');
+  return rows + (total > hits.length ? `<p class="addmsg">${hits.length} of ${total} shown. Keep typing to narrow.</p>` : '');
+}
+function addPanel(k) {
+  const open = progress().reqs.filter((r) => r.status === 'open');
+  const groups = [...new Set(open.map((r) => r.group))];
+  return `<div class="addbox padd"><label for="pq">Add a class to ${termLabel(k)}</label>
+    <label class="tb">Fills requirement<select data-input="preq" id="pf-req"><option value="">Any</option>${groups.map((g) => `<optgroup label="${esc(g)}">${open.filter((r) => r.group === g).map((r) => `<option value="${r.key}" ${ui.preq === r.key ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>
+    <label class="tb check"><input type="checkbox" data-input="pall" id="pf-pall" ${ui.pall ? 'checked' : ''}> Include classes not usually offered in the ${k.endsWith('F') ? 'fall' : 'spring'}</label>
+    <input type="search" placeholder="Code or name, like COMP 426" value="${esc(ui.pq)}" data-input="pq" id="pq" autocomplete="off">
+    <div id="pres" aria-live="polite">${planResultsHtml()}</div><button class="btn small" data-act="pcloseadd">Done</button></div>`;
+}
+function termCard(k) {
+  const sm = studentOf(), ed = editable(k), ab = isAb(k), ids = k === '2026F' ? sm.inProgress : planOf(k), cr = termCredits(k);
+  const moveTo = termsAll().filter((t) => editable(t) && t !== k && !isAb(t));
+  let badge = '', note = '';
+  if (k === '2026F') badge = '<span class="tbadge now">In progress</span>';
+  else if (ab) badge = '<span class="tbadge abroad">Study abroad</span>';
+  else if (ids.length && cr < 12) { badge = '<span class="tbadge warn">Under 12 credits</span>'; note = 'Below full-time (12 credits).'; }
+  else if (cr > 18) { badge = '<span class="tbadge warn">Over 18 credits</span>'; note = 'More than 18 credits usually needs approval.'; }
+  const lines = ids.map((id) => {
+    const iss = ed ? planIssues(id, k) : [], [tag, cls] = offerTag(id);
+    return `<li class="pc ${iss.length ? 'bad' : ''}"><div class="pcmain"><b>${esc(id)}</b> ${esc(courseName(id))} <small>${courseCredits(id)} cr</small> <span class="tag ${cls}">${tag}</span>${iss.map((x) => `<span class="pflag ${x.kind}">${esc(x.msg)}</span>`).join('')}</div>
+      ${ed ? `<div class="pact"><select data-change="pmove" data-id="${esc(id)}" data-from="${k}" aria-label="Move ${esc(id)} to another semester"><option value="">Move…</option>${moveTo.map((t) => `<option value="${t}">${termLabel(t)}</option>`).join('')}</select><button class="btn small danger" data-act="premove" data-id="${esc(id)}" data-term="${k}" aria-label="Remove ${esc(id)}">Remove</button></div>` : ''}</li>`;
+  }).join('');
+  let body;
+  if (ab) body = `<div class="abroadbox"><p><b>Study abroad semester.</b> Classes taken abroad transfer back as credit instead of UNC classes, so this semester has no UNC class list. Enter how many credits you expect to earn; check with UNC Global for the exact amount. It counts as the <b>High-Impact Experience</b> requirement.</p>
+    <label class="tb">Credits you'll earn abroad<input type="number" min="0" step="1" inputmode="numeric" placeholder="Enter credits" value="${st.plan.abroad[k] ?? ''}" data-change="pabroadcr" data-term="${k}" id="ab-${k}"></label>
+    <button class="btn small" data-act="pabroad" data-term="${k}">Cancel study abroad</button></div>`;
+  else body = `${ids.length ? `<ul class="pcl">${lines}</ul>` : '<p class="muted pempty">No classes yet.</p>'}${note ? `<p class="pnote">${note}</p>` : ''}
+    ${ed ? `<div class="pfoot">${ui.add === k ? addPanel(k) : `<button class="btn small" data-act="popenadd" data-term="${k}">+ Add a class</button><button class="btn small" data-act="pabroad" data-term="${k}">Study abroad this semester</button>${k === '2027S' ? '<button class="btn small" data-act="pimport">Use my Scheduler schedule</button>' : ''}`}</div>` : ''}`;
+  return `<section class="tcard ${k === '2026F' ? 'inprog' : ''} ${ab ? 'abroad' : ''}" aria-labelledby="th-${k}"><header><h3 id="th-${k}">${termLabel(k)}</h3>${badge}<span class="tcr">${ab && st.plan.abroad[k] == null ? 'Credits not entered' : cr + ' credits'}</span></header>${body}</section>`;
+}
+function renderPlan() {
+  const sm = studentOf(), p = progress(), keys = termsAll();
+  const open = p.reqs.filter((x) => x.status === 'open').length, cr = p.credits, have = cr.done + cr.inprog + cr.planned, warn = planWarnings();
+  const years = [];
+  for (const k of keys) { const y = k.endsWith('F') ? Number(k.slice(0, 4)) : Number(k.slice(0, 4)) - 1; (years[y] ||= []).push(k); }
+  const stand = ['First-year', 'Sophomore', 'Junior', 'Senior', 'Fifth year'];
+  const rows = Object.entries(years).map(([y, ks]) => `<div class="yearrow"><h2 class="yrh">${esc(stand[Number(y) - sm.start] || '')} <span>${y}–${String(Number(y) + 1).slice(2)}</span></h2><div class="yearcards">${ks.map(termCard).join('')}</div></div>`).join('');
+  const abroadN = keys.filter(isAb).length;
+  return `<div class="planner"><div class="thead"><h1>4-year plan</h1><span class="muted">${esc(sm.name)} · graduating ${termLabel(sm.grad)}</span></div>
+    <section class="psum" aria-label="Plan summary"><div><b>${have}</b><span>of ${REQUIRED_CREDITS} credits planned</span></div><div><b>${open}</b><span>requirements still without a class</span></div><div class="${warn ? 'w' : ''}"><b>${warn}</b><span>${warn === 1 ? 'thing to check' : 'things to check'}</span></div><div><b>${abroadN}</b><span>study abroad semester${abroadN === 1 ? '' : 's'}</span></div></section>
+    <details class="earned"><summary>Already earned: ${sm.completed.length} classes, ${sm.completed.reduce((n, c) => n + c.credits, 0)} credits</summary><p>${sm.completed.map((c) => `<span class="tag both">${esc(c.id)}</span>`).join(' ')}</p></details>
+    <p class="muted legend2"><span class="tag both">Fall &amp; Spring</span> runs both semesters · <span class="tag one">Fall only</span> / <span class="tag one">Spring only</span> runs one semester, so plan it in the right one · <span class="tag unk">Schedule unknown</span> not on recent schedules. Prerequisites come from the UNC catalog and are checked against this plan and your completed classes.</p>
+    ${rows}
+    <p class="hint">Offering patterns come from the real Fall 2026 and Spring 2027 class schedules. Later semesters are not published yet, so those are predictions. The prerequisite check can't see AP or transfer credit, placement scores or major admission, so treat "needs" warnings as a prompt to check, not a final answer.</p></div>`;
+}
+
 const ICONS = {
   sched: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>',
+  plan: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 5v15"/>',
   prog: '<path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5H12z"/><path d="M15 3.8A8.5 8.5 0 0 1 20.2 9H15z"/>',
 };
-const TABS = [['sched', 'Semester Scheduler'], ['prog', 'Graduation Progress']];
+const TABS = [['sched', 'Semester Scheduler'], ['prog', 'Graduation Progress'], ['plan', '4-Year Planner']];
 const icon = (k) => `<svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k]}</svg>`;
 function renderLanding() {
   const pick = (s) => `<button class="pick" data-act="start" data-id="${s.id}"><span class="av" aria-hidden="true">${esc(s.name.split(' ').map((x) => x[0]).join(''))}</span><span class="pk"><b>${esc(s.name)}</b><em>${esc(s.year)}</em><span>${esc(s.blurb)}</span></span></button>`;
@@ -466,10 +609,10 @@ function render() {
   const prev = document.activeElement, id = root.contains(prev) && prev.id ? prev.id : null;
   const caret = prev && prev.id === 'q' ? prev.selectionStart : null;
   if (DATA && !st.student) { renderLanding(); return; }
-  const tab = st.tab === 'prog' ? 'prog' : 'sched';
+  const tab = st.tab === 'prog' ? 'prog' : st.tab === 'plan' ? 'plan' : 'sched';
   const body = loadError
     ? `<div class="note err"><h2>Couldn't load the class data</h2><p>${esc(loadError)}. Run <code>node scrape/scrape.js "2027 Spring"</code> and reload.</p></div>`
-    : !DATA ? '<p class="muted">Loading classes…</p>' : tab === 'prog' ? renderProgress() : renderApp();
+    : !DATA ? '<p class="muted">Loading classes…</p>' : tab === 'prog' ? renderProgress() : tab === 'plan' ? renderPlan() : renderApp();
   root.innerHTML = `<div id="app"><header class="top"><div class="brand">Regi<b>STAR</b></div><div class="who">${ui.saveError ? '<span class="saved bad">Not saved</span>' : ''}${st.student ? `<span class="name">${esc(studentOf().name)}</span><button class="btn small" data-act="switch">Switch student</button>` : ''}</div></header>
     <div class="shell"><nav class="sidenav" aria-label="Main"><div role="tablist" aria-orientation="vertical" aria-label="Sections">${TABS.map(([k, l]) => `<button role="tab" id="tab-${k}" aria-selected="${tab === k}" aria-controls="main" tabindex="${tab === k ? 0 : -1}" data-act="tab" data-id="${k}">${icon(k)}<span>${l}</span></button>`).join('')}</div></nav>
     <main class="page" id="main" role="tabpanel" aria-labelledby="tab-${tab}" tabindex="-1">${body}</main></div></div>`;
@@ -493,7 +636,7 @@ document.addEventListener('click', (e) => {
     case 'open': ui.open = ui.open === id ? null : id; render(); break;
     case 'day': ui.day = id; render(); break;
     case 'tab': st.tab = id; save(); render(); window.scrollTo(0, 0); break;
-    case 'start': { const sm = SAMPLES[id]; st = { ...blank(), student: id, picks: [...sm.picks], must: [...(sm.must || [])], pins: {} }; ui.sel = ''; ui.alt = 0; save(); render(); break; }
+    case 'start': { const sm = SAMPLES[id]; st = { ...blank(), student: id, picks: [...sm.picks], must: [...(sm.must || [])], pins: {}, plan: JSON.parse(JSON.stringify({ terms: sm.plan || {}, abroad: sm.abroad || {} })) }; ui.sel = ''; ui.alt = 0; save(); render(); break; }
     case 'switch': {
       const before = JSON.stringify(st);
       st = blank(); save(); render();
@@ -520,6 +663,29 @@ document.addEventListener('click', (e) => {
     case 'with': ui.with = ui.with.includes(id) ? ui.with.filter((x) => x !== id) : [...ui.with, id]; ui.limit = 40; render(); break;
     case 'withclear': ui.with = []; render(); break;
     case 'more': ui.limit += 40; render(); break;
+    case 'popenadd': ui.add = el.dataset.term; ui.pq = ''; ui.preq = ''; render(); document.getElementById('pq')?.focus(); break;
+    case 'pcloseadd': ui.add = null; render(); break;
+    case 'padd': { const k = el.dataset.term; (st.plan.terms[k] ||= []).push(id); ui.pq = ''; save(); render(); document.getElementById('pq')?.focus(); break; }
+    case 'premove': {
+      const k = el.dataset.term, before = JSON.stringify(st);
+      st.plan.terms[k] = planOf(k).filter((x) => x !== id); save(); render();
+      toast(`Removed ${id} from ${termLabel(k)}.`, 'Undo', () => { st = JSON.parse(before); save(); render(); });
+      break;
+    }
+    case 'pabroad': {
+      const k = el.dataset.term, before = JSON.stringify(st);
+      if (isAb(k)) { delete st.plan.abroad[k]; save(); render(); break; }
+      const had = planOf(k).length; st.plan.terms[k] = []; st.plan.abroad[k] = null; ui.add = null; save(); render(); document.getElementById('ab-' + k)?.focus();
+      if (had) toast(`Study abroad in ${termLabel(k)}. Moved ${had} class${had === 1 ? '' : 'es'} out of it.`, 'Undo', () => { st = JSON.parse(before); save(); render(); });
+      break;
+    }
+    case 'pimport': {
+      const g = generate(), cur = g.combos.find((c) => c.key === ui.sel) || g.combos[0];
+      if (!cur) { toast('No schedule to use yet. Build one in the Semester Scheduler first.'); break; }
+      const before = JSON.stringify(st); st.plan.terms['2027S'] = [...cur.ids]; delete st.plan.abroad['2027S']; save(); render();
+      toast(`Used the schedule you have selected (${cur.ids.length} classes).`, 'Undo', () => { st = JSON.parse(before); save(); render(); });
+      break;
+    }
     case 'combo': ui.sel = id; ui.alt = 0; render(); document.getElementById('selhead')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); break;
     case 'alt': ui.alt = Math.max(0, ui.alt + Number(id)); render(); break;
     case 'clear': {
@@ -534,6 +700,11 @@ document.addEventListener('click', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target.closest('[data-change]'); if (!el || !DATA) return;
   if (el.dataset.change === 'pin') { if (el.value) st.pins[el.dataset.id] = el.value; else delete st.pins[el.dataset.id]; }
+  else if (el.dataset.change === 'pmove') {
+    if (!el.value) return;
+    const from = el.dataset.from, id = el.dataset.id;
+    st.plan.terms[from] = planOf(from).filter((x) => x !== id); (st.plan.terms[el.value] ||= []).push(id);
+  } else if (el.dataset.change === 'pabroadcr') st.plan.abroad[el.dataset.term] = el.value.trim() === '' ? null : Math.max(0, Math.round(Number(el.value) || 0));
   else if (el.dataset.change === 'pref') {
     const k = el.dataset.k;
     if (k === 'credMin' || k === 'credMax') {
@@ -546,13 +717,17 @@ document.addEventListener('change', (e) => {
   save(); render();
 });
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'pq') { ui.pq = e.target.value; document.getElementById('pres').innerHTML = planResultsHtml(); return; }
   if (e.target.id !== 'q') return;
   ui.q = e.target.value;
   document.getElementById('results').innerHTML = resultsHtml();
 });
 // Filters re-render so the "Clear filters" button appears; focus returns to the same select by id.
 document.addEventListener('change', (e) => {
-  const k = e.target.dataset?.input; if (k !== 'subj' && k !== 'fc') return;
+  const k = e.target.dataset?.input;
+  if (k === 'preq') { ui.preq = e.target.value; render(); return; }
+  if (k === 'pall') { ui.pall = e.target.checked; render(); return; }
+  if (k !== 'subj' && k !== 'fc') return;
   ui[k] = e.target.value; render();
 });
 document.addEventListener('keydown', (e) => {
