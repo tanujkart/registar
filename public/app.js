@@ -490,8 +490,10 @@ function priorSet(k) {
   return s;
 }
 function termOfPlanned(id) { return termsAll().find((t) => planOf(t).includes(id)); }
-function prereqIssue(id, k) {
-  const req = parseReq(CAT?.[id]?.req), miss = missingPrereqs(req, priorSet(k), new Set(planOf(k).filter((x) => x !== id)));
+const reqCache = new Map();
+const reqOf = (id) => { let r = reqCache.get(id); if (!r) { r = parseReq(CAT?.[id]?.req); reqCache.set(id, r); } return r; };
+function prereqIssue(id, k, before = priorSet(k), same = new Set(planOf(k).filter((x) => x !== id))) {
+  const req = reqOf(id), miss = missingPrereqs(req, before, same);
   if (!miss.length) return null;
   const late = [];
   for (const part of miss) for (const m of part.split(' or ')) { const t = termOfPlanned(m); if (t && termOrder(t) >= termOrder(k)) late.push(`${m} is planned for ${termLabel(t)}, which is too late`); }
@@ -516,7 +518,7 @@ function planWarnings() {
 function planSearch(k, q) {
   const raw = q.trim().toLowerCase(), key = raw.replace(/\s/g, ''), words = raw.split(/\s+/).filter(Boolean);
   const season = k.endsWith('F') ? 'F' : 'S', have = priorSet(k), planned = new Set(termsAll().flatMap(planOf));
-  const slot = ui.preq ? progress().reqs.find((r) => r.key === ui.preq) : null;
+  const slot = ui.preq ? progress().reqs.find((r) => r.key === ui.preq) : null, same = new Set(planOf(k));
   if (!raw && !slot) return { hits: [], total: 0 };
   const out = [];
   for (const id of OFFER_IDS) {
@@ -530,30 +532,39 @@ function planSearch(k, q) {
       if (ck === key) score = 5; else if (ck.startsWith(key)) score = 4; else if (ck.includes(key)) score = 2;
       else if (words.every((w) => name.includes(w))) score = name.startsWith(raw) ? 3 : 1;
     }
-    if (score) out.push([score, id]);
+    if (score) out.push([score, id, !prereqIssue(id, k, have, same)]);
   }
-  out.sort((a, b) => b[0] - a[0] || a[1].localeCompare(b[1], undefined, { numeric: true }));
-  return { hits: out.slice(0, 8).map((x) => x[1]), total: out.length };
+  // Best text match first; among equal matches, classes you can actually take now come first.
+  out.sort((a, b) => b[0] - a[0] || b[2] - a[2] || a[1].localeCompare(b[1], undefined, { numeric: true }));
+  return { hits: out.slice(0, 8).map((x) => x[1]), total: out.length, ready: out.filter((x) => x[2]).length };
 }
 function planResultsHtml() {
   const k = ui.add; if (!k) return '';
+  const have = priorSet(k), same = new Set(planOf(k));
   const { hits, total } = planSearch(k, ui.pq);
   if (!ui.pq.trim() && !ui.preq) return '<p class="addmsg">Type a class code or name, or pick a requirement to see classes that fill it.</p>';
   if (!total) return `<p class="addmsg">No class found${ui.pall ? '' : ` offered in the ${k.endsWith('F') ? 'fall' : 'spring'}`}. ${ui.pall ? '' : 'Try “Include classes not usually offered this season”.'}</p>`;
   const rows = hits.map((id) => {
-    const [t, cls] = offerTag(id), pr = prereqIssue(id, k) ;
-    return `<button class="res" data-act="padd" data-id="${esc(id)}" data-term="${k}"><span><b>${esc(id)}</b> ${esc(courseName(id))}<br><span class="tag ${cls}">${t}</span>${pr ? ` <span class="tag warn">${esc(pr.msg.split('.')[0])}</span>` : ''}</span><small>${courseCredits(id)} cr</small></button>`;
+    const [t, cls] = offerTag(id), pr = prereqIssue(id, k, have, same);
+    return pr
+      ? `<button class="res blocked" disabled aria-label="${esc(id)} cannot be added: ${esc(pr.msg)}"><span><b>${esc(id)}</b> ${esc(courseName(id))}<br><span class="tag ${cls}">${t}</span><span class="blockmsg">Can't add yet. ${esc(pr.msg)}</span></span><small>${courseCredits(id)} cr</small></button>`
+      : `<button class="res" data-act="padd" data-id="${esc(id)}" data-term="${k}"><span><b>${esc(id)}</b> ${esc(courseName(id))}<br><span class="tag ${cls}">${t}</span></span><small>${courseCredits(id)} cr</small></button>`;
   }).join('');
   return rows + (total > hits.length ? `<p class="addmsg">${hits.length} of ${total} shown. Keep typing to narrow.</p>` : '');
 }
 function addPanel(k) {
   const open = progress().reqs.filter((r) => r.status === 'open');
   const groups = [...new Set(open.map((r) => r.group))];
-  return `<div class="addbox padd"><label for="pq">Add a class to ${termLabel(k)}</label>
-    <label class="tb">Fills requirement<select data-input="preq" id="pf-req"><option value="">Any</option>${groups.map((g) => `<optgroup label="${esc(g)}">${open.filter((r) => r.group === g).map((r) => `<option value="${r.key}" ${ui.preq === r.key ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>
-    <label class="tb check"><input type="checkbox" data-input="pall" id="pf-pall" ${ui.pall ? 'checked' : ''}> Include classes not usually offered in the ${k.endsWith('F') ? 'fall' : 'spring'}</label>
-    <input type="search" placeholder="Code or name, like COMP 426" value="${esc(ui.pq)}" data-input="pq" id="pq" autocomplete="off">
-    <div id="pres" aria-live="polite">${planResultsHtml()}</div><button class="btn small" data-act="pcloseadd">Done</button></div>`;
+  const season = k.endsWith('F') ? 'fall' : 'spring';
+  return `<div class="padd" role="group" aria-labelledby="padd-h">
+    <div class="paddhead"><h4 id="padd-h">Add a class to ${termLabel(k)}</h4><button class="btn small" data-act="pcloseadd" aria-label="Close add class panel">Close</button></div>
+    <div class="paddctl">
+      <div class="field"><label for="pq">Search by code or name</label><input type="search" placeholder="Like COMP 426 or statistics" value="${esc(ui.pq)}" data-input="pq" id="pq" autocomplete="off"></div>
+      <div class="field"><label for="pf-req">Fills requirement</label><select data-input="preq" id="pf-req"><option value="">Any requirement</option>${groups.map((g) => `<optgroup label="${esc(g)}">${open.filter((r) => r.group === g).map((r) => `<option value="${r.key}" ${ui.preq === r.key ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</optgroup>`).join('')}</select></div>
+    </div>
+    <label class="checkrow"><input type="checkbox" data-input="pall" id="pf-pall" ${ui.pall ? 'checked' : ''}><span>Also show classes not usually offered in the ${season}</span></label>
+    <div class="pres" id="pres" aria-live="polite">${planResultsHtml()}</div>
+    <p class="pnote2">Classes whose prerequisites you haven't finished in an earlier semester are greyed out and can't be added.</p></div>`;
 }
 function termCard(k) {
   const sm = studentOf(), ed = editable(k), ab = isAb(k), ids = k === '2026F' ? sm.inProgress : planOf(k), cr = termCredits(k);
@@ -576,6 +587,12 @@ function termCard(k) {
     ${ed ? `<div class="pfoot">${ui.add === k ? addPanel(k) : `<button class="btn small" data-act="popenadd" data-term="${k}">+ Add a class</button><button class="btn small" data-act="pabroad" data-term="${k}">Study abroad this semester</button>${k === '2027S' ? '<button class="btn small" data-act="pimport">Use my Scheduler schedule</button>' : ''}`}</div>` : ''}`;
   return `<section class="tcard ${k === '2026F' ? 'inprog' : ''} ${ab ? 'abroad' : ''}" aria-labelledby="th-${k}"><header><h3 id="th-${k}">${termLabel(k)}</h3>${badge}<span class="tcr">${ab && st.plan.abroad[k] == null ? 'Credits not entered' : cr + ' credits'}</span></header>${body}</section>`;
 }
+function earlierSection(sm) {
+  const total = sm.completed.reduce((n, c) => n + c.credits, 0), first = sm.start < 2026;
+  const head = first ? `${esc(['First-year', 'Sophomore', 'Junior', 'Senior'][0])} <span>${sm.start}–${String(sm.start + 1).slice(2)} · completed</span>` : 'Credit earned before starting <span>AP, transfer and other credit · completed</span>';
+  return `<div class="yearrow earlier"><h2 class="yrh">${head}</h2><section class="tcard done" aria-labelledby="th-earlier"><header><h3 id="th-earlier">${first ? 'Completed before Fall 2026' : 'Completed classes'}</h3><span class="tbadge done">Completed</span><span class="tcr">${sm.completed.length} classes · ${total} credits</span></header>
+    <ul class="donegrid">${sm.completed.map((c) => `<li><b>${esc(c.id)}</b> ${esc(courseName(c.id))} <small>${c.credits} cr</small></li>`).join('')}</ul></section></div>`;
+}
 function renderPlan() {
   const sm = studentOf(), p = progress(), keys = termsAll();
   const open = p.reqs.filter((x) => x.status === 'open').length, cr = p.credits, have = cr.done + cr.inprog + cr.planned, warn = planWarnings();
@@ -586,9 +603,9 @@ function renderPlan() {
   const abroadN = keys.filter(isAb).length;
   return `<div class="planner"><div class="thead"><h1>4-year plan</h1><span class="muted">${esc(sm.name)} · graduating ${termLabel(sm.grad)}</span></div>
     <section class="psum" aria-label="Plan summary"><div><b>${have}</b><span>of ${REQUIRED_CREDITS} credits planned</span></div><div><b>${open}</b><span>requirements still without a class</span></div><div class="${warn ? 'w' : ''}"><b>${warn}</b><span>${warn === 1 ? 'thing to check' : 'things to check'}</span></div><div><b>${abroadN}</b><span>study abroad semester${abroadN === 1 ? '' : 's'}</span></div></section>
-    <details class="earned"><summary>Already earned: ${sm.completed.length} classes, ${sm.completed.reduce((n, c) => n + c.credits, 0)} credits</summary><p>${sm.completed.map((c) => `<span class="tag both">${esc(c.id)}</span>`).join(' ')}</p></details>
     <p class="muted legend2"><span class="tag both">Fall &amp; Spring</span> runs both semesters · <span class="tag one">Fall only</span> / <span class="tag one">Spring only</span> runs one semester, so plan it in the right one · <span class="tag unk">Schedule unknown</span> not on recent schedules. Prerequisites come from the UNC catalog and are checked against this plan and your completed classes.</p>
     ${rows}
+    ${earlierSection(sm)}
     <p class="hint">Offering patterns come from the real Fall 2026 and Spring 2027 class schedules. Later semesters are not published yet, so those are predictions. The prerequisite check can't see AP or transfer credit, placement scores or major admission, so treat "needs" warnings as a prompt to check, not a final answer.</p></div>`;
 }
 
@@ -665,7 +682,7 @@ document.addEventListener('click', (e) => {
     case 'more': ui.limit += 40; render(); break;
     case 'popenadd': ui.add = el.dataset.term; ui.pq = ''; ui.preq = ''; render(); document.getElementById('pq')?.focus(); break;
     case 'pcloseadd': ui.add = null; render(); break;
-    case 'padd': { const k = el.dataset.term; (st.plan.terms[k] ||= []).push(id); ui.pq = ''; save(); render(); document.getElementById('pq')?.focus(); break; }
+    case 'padd': { const k = el.dataset.term; const pr = prereqIssue(id, k); if (pr) { toast(`Can't add ${id}. ${pr.msg}`); break; } (st.plan.terms[k] ||= []).push(id); ui.pq = ''; save(); render(); document.getElementById('pq')?.focus(); break; }
     case 'premove': {
       const k = el.dataset.term, before = JSON.stringify(st);
       st.plan.terms[k] = planOf(k).filter((x) => x !== id); save(); render();
@@ -682,8 +699,11 @@ document.addEventListener('click', (e) => {
     case 'pimport': {
       const g = generate(), cur = g.combos.find((c) => c.key === ui.sel) || g.combos[0];
       if (!cur) { toast('No schedule to use yet. Build one in the Semester Scheduler first.'); break; }
-      const before = JSON.stringify(st); st.plan.terms['2027S'] = [...cur.ids]; delete st.plan.abroad['2027S']; save(); render();
-      toast(`Used the schedule you have selected (${cur.ids.length} classes).`, 'Undo', () => { st = JSON.parse(before); save(); render(); });
+      const before = JSON.stringify(st); delete st.plan.abroad['2027S']; st.plan.terms['2027S'] = [];
+      const skipped = [];
+      for (const cid of cur.ids) { if (prereqIssue(cid, '2027S')) skipped.push(cid); else st.plan.terms['2027S'].push(cid); }
+      save(); render();
+      toast(`Used your selected schedule: ${st.plan.terms['2027S'].length} of ${cur.ids.length} classes.${skipped.length ? ` Left out ${skipped.join(', ')} (prerequisites not finished).` : ''}`, 'Undo', () => { st = JSON.parse(before); save(); render(); });
       break;
     }
     case 'combo': ui.sel = id; ui.alt = 0; render(); document.getElementById('selhead')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); break;
@@ -702,7 +722,8 @@ document.addEventListener('change', (e) => {
   if (el.dataset.change === 'pin') { if (el.value) st.pins[el.dataset.id] = el.value; else delete st.pins[el.dataset.id]; }
   else if (el.dataset.change === 'pmove') {
     if (!el.value) return;
-    const from = el.dataset.from, id = el.dataset.id;
+    const from = el.dataset.from, id = el.dataset.id, pr = prereqIssue(id, el.value);
+    if (pr) { toast(`Can't move ${id} to ${termLabel(el.value)}. ${pr.msg}`); render(); return; }
     st.plan.terms[from] = planOf(from).filter((x) => x !== id); (st.plan.terms[el.value] ||= []).push(id);
   } else if (el.dataset.change === 'pabroadcr') st.plan.abroad[el.dataset.term] = el.value.trim() === '' ? null : Math.max(0, Math.round(Number(el.value) || 0));
   else if (el.dataset.change === 'pref') {
@@ -742,3 +763,4 @@ document.addEventListener('keydown', (e) => {
 
 render();
 load().then(render);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ui.add) { ui.add = null; render(); } });
