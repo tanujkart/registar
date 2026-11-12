@@ -19,7 +19,7 @@ const FOCUS = {
 };
 const REQUIRED_CREDITS = 120;
 // Sample students. Every class is a real UNC course; "completed" is through Spring 2026, "inProgress" is Fall 2026,
-// and "picks" is the example Spring 2027 schedule they start with.
+// "picks" is the pool of Spring 2027 classes they are considering, and "must" are the ones they will not give up.
 const SAMPLES = {
   maya: {
     id: 'maya', name: 'Maya Chen', year: 'Sophomore', major: 'computer-science-major-bs',
@@ -31,14 +31,16 @@ const SAMPLES = {
       { id: 'IDST 101', credits: 1 }, { id: 'IDST 111L', credits: 1 },
     ],
     inProgress: ['COMP 283', 'COMP 301', 'MATH 347', 'STOR 435', 'HIST 128'],
-    picks: ['COMP 311', 'COMP 455', 'STOR 455', 'ECON 410', 'MUSC 121'],
+    picks: ['COMP 311', 'COMP 455', 'COMP 380', 'COMP 550', 'STOR 455', 'STOR 565', 'ECON 410', 'MUSC 121', 'PHYS 118', 'POLI 150', 'COMM 140'],
+    must: ['COMP 311', 'COMP 455'],
   },
   jordan: {
     id: 'jordan', name: 'Jordan Reyes', year: 'First-year', major: 'biology-major-bs',
     blurb: 'First-year with AP and transfer credit, mostly intro science. A good one to see how many focus capacities are still open.',
     completed: [{ id: 'BIOL 101', credits: 4 }, { id: 'PSYC 101', credits: 3 }, { id: 'ENGL 105', credits: 3 }],
     inProgress: ['CHEM 101', 'MATH 231', 'PSYC 210', 'HIST 128'],
-    picks: ['CHEM 102', 'MATH 232', 'SOCI 101', 'DRAM 120'],
+    picks: ['CHEM 102', 'MATH 232', 'SOCI 101', 'DRAM 120', 'BIOL 103', 'PSYC 245', 'LING 101', 'ANTH 102', 'COMM 140', 'POLI 150', 'SPAN 101'],
+    must: ['CHEM 102', 'MATH 232'],
   },
 };
 // Requirements we can check from UNC's catalog attributes (IDEAs in Action, 2026 catalog).
@@ -96,12 +98,12 @@ async function load() {
 }
 
 /* ---------- state ---------- */
-const blank = () => ({ student: null, tab: 'sched', picks: [], pins: {}, prefs: { earliest: 480, noFri: false, full: true } });
+const blank = () => ({ student: null, tab: 'sched', picks: [], must: [], pins: {}, prefs: { earliest: 480, noFri: false, full: true, credMin: 12, credMax: 18 } });
 let st = (() => {
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.picks)) return { ...blank(), ...s, prefs: { ...blank().prefs, ...s.prefs } }; } catch { /* fall through */ }
   return blank();
 })();
-const ui = { open: null, only: null, noteUndo: null, q: '', subj: '', fc: '', day: 'M', saveError: false };
+const ui = { sel: '', alt: 0, open: null, only: null, noteUndo: null, q: '', subj: '', fc: '', day: 'M', saveError: false };
 function save() { try { localStorage.setItem(KEY, JSON.stringify(st)); ui.saveError = false; } catch { ui.saveError = true; } }
 
 /* ---------- scheduling ---------- */
@@ -112,39 +114,71 @@ const meetText = (s) => (s.m ? `${s.m.days.map((d) => DAY_SHORT[d]).join(' ')} $
 const seatText = (s) => (s.seats >= 999 ? 'Open' : s.seats <= 0 ? 'Full' : `${s.seats} seat${s.seats === 1 ? '' : 's'} open`);
 const modeText = (s) => s.mode.replace(/^In-Person \(On Campus\)$/, 'In person').replace(/\(|\)/g, '');
 
-function solve() {
-  const p = st.prefs, picks = {}, problems = {};
-  const cand = [];
+// Every set of K classes from the pool (all must-haves included) that has a conflict-free choice of sections.
+const MAX_COMBOS = 4000, MAX_ALTS = 12;
+function poolInfo() {
+  const p = st.prefs, pool = [], out = {};
   for (const id of st.picks) {
     const c = DATA.courses[id]; if (!c) continue;
     const pinned = st.pins[id] && c.secs.find((s) => s.classNo === st.pins[id]);
-    if (pinned) { if (pinned.m) cand.push({ id, opts: [pinned] }); else picks[id] = pinned; continue; }
-    const timed = c.secs.filter((s) => s.m);
-    if (!timed.length) { picks[id] = null; problems[id] = { kind: 'none', msg: 'No set meeting time this semester (online, research or independent study). It does not appear on the calendar.' }; continue; }
-    const ok = timed.filter((s) => s.m.start >= p.earliest && !(p.noFri && s.m.days.includes('F')) && (p.full || s.seats > 0));
-    if (!ok.length) { problems[id] = { kind: 'filters', msg: 'Every section is ruled out by your filters (earliest time, Fridays or full classes).' }; continue; }
-    ok.sort((a, b) => (b.seats > 0) - (a.seats > 0) || a.section.localeCompare(b.section));
-    cand.push({ id, opts: ok });
-  }
-  cand.sort((a, b) => a.opts.length - b.opts.length);
-  let best = [], nodes = 0;
-  const cur = [];
-  (function go(i) {
-    if (nodes++ > 60000) return;
-    if (cur.filter(Boolean).length + (cand.length - i) <= best.filter(Boolean).length) return;
-    if (i === cand.length) { if (cur.filter(Boolean).length > best.filter(Boolean).length) best = cur.slice(); return; }
-    for (const s of cand[i].opts) {
-      if (cur.some((x) => x && overlap(x.m, s.m))) continue;
-      cur.push(s); go(i + 1); cur.pop();
-      if (best.filter(Boolean).length === cand.length) return;
+    let opts;
+    if (pinned) opts = [pinned];
+    else {
+      const timed = c.secs.filter((s) => s.m);
+      if (!timed.length) opts = [c.secs[0]];
+      else {
+        opts = timed.filter((s) => s.m.start >= p.earliest && !(p.noFri && s.m.days.includes('F')) && (p.full || s.seats > 0));
+        if (!opts.length) { out[id] = 'filters'; continue; }
+        opts.sort((a, b) => (b.seats > 0) - (a.seats > 0) || a.section.localeCompare(b.section));
+      }
     }
-    cur.push(null); go(i + 1); cur.pop();
+    pool.push({ id, must: st.must.includes(id), opts });
+  }
+  return { pool, excluded: out };
+}
+function assignments(list, limit) {
+  const out = [], cur = []; let nodes = 0;
+  (function go(i) {
+    if (out.length >= limit || nodes++ > 20000) return;
+    if (i === list.length) { out.push(cur.slice()); return; }
+    for (const s of list[i].opts) {
+      if (s.m && cur.some((x) => x.m && overlap(x.m, s.m))) continue;
+      cur.push(s); go(i + 1); cur.pop();
+    }
   })(0);
-  cand.forEach((c, i) => {
-    if (best[i]) picks[c.id] = best[i];
-    else { picks[c.id] = null; problems[c.id] = { kind: 'conflict', msg: 'Every section overlaps another class on your list. Remove a class or choose a different section for one of them.' }; }
-  });
-  return { picks, problems };
+  return out;
+}
+// Lower is better: fewer days on campus, then less dead time between classes, then avoid full sections.
+function scoreOf(a) {
+  const byDay = {}; let full = 0;
+  for (const s of a) { if (s.seats <= 0) full++; if (s.m) for (const d of s.m.days) (byDay[d] ||= []).push(s.m); }
+  let gap = 0;
+  for (const d in byDay) { const l = byDay[d].sort((x, y) => x.start - y.start); for (let i = 1; i < l.length; i++) gap += Math.max(0, l[i].start - l[i - 1].end); }
+  return Object.keys(byDay).length * 1000 + gap + full * 600;
+}
+function generate() {
+  const { pool, excluded } = poolInfo();
+  const lo = st.prefs.credMin, hi = st.prefs.credMax;
+  const cr = (c) => Math.min(...c.opts.map((x) => x.hours)), crMax = (c) => Math.max(...c.opts.map((x) => x.hours));
+  const res = { pool, excluded, lo, hi, combos: [], capped: false, mustCredits: pool.filter((c) => c.must).reduce((t, c) => t + cr(c), 0), poolCredits: pool.reduce((t, c) => t + crMax(c), 0) };
+  if (!pool.length || res.mustCredits > hi || res.poolCredits < lo) return res;
+  const walk = (i, chosen, min, maxLeft) => {
+    if (res.combos.length >= MAX_COMBOS) { res.capped = true; return; }
+    if (min > hi || min + maxLeft < lo) return;
+    if (i === pool.length) {
+      if (!chosen.length) return;
+      const alts = assignments(chosen, 60).filter((a) => { const t = a.reduce((n, x) => n + x.hours, 0); return t >= lo && t <= hi; }).map((a) => ({ a, s: scoreOf(a) })).sort((x, y) => x.s - y.s);
+      if (!alts.length) return;
+      res.combos.push({ ids: chosen.map((c) => c.id), key: chosen.map((c) => c.id).join('|'), alts: alts.slice(0, MAX_ALTS).map((x) => x.a), nAlts: alts.length, score: alts[0].s });
+      return;
+    }
+    const c = pool[i], left = maxLeft - crMax(c), next = [...chosen, c];
+    if (assignments(next, 1).length) walk(i + 1, next, min + cr(c), left);
+    if (!c.must) walk(i + 1, chosen, min, left);
+  };
+  walk(0, [], 0, res.poolCredits);
+  res.combos.sort((x, y) => x.score - y.score || x.key.localeCompare(y.key));
+  return res;
 }
 
 /* ---------- search ---------- */
@@ -311,9 +345,14 @@ function calendar(entries) {
   return `${tabs}<div class="cal" style="grid-template-columns:44px repeat(${days.length},1fr)" role="group" aria-label="Weekly schedule"><div></div>${days.map((d) => `<div class="dh">${DAY_SHORT[d]}</div>`).join('')}<div class="hrs" aria-hidden="true">${hours.map((h) => `<div>${((h + 11) % 12) + 1}${h < 12 ? 'a' : 'p'}</div>`).join('')}</div>${cols}</div>`;
 }
 
-function classRow(id, i, sec, problem) {
-  const c = DATA.courses[id], open = ui.open === id, k = slug(id);
-  const sub = problem ? '' : sec ? `Section ${sec.section} · ${meetText(sec)} · ${seatText(sec)}` : '';
+function classRow(id, i, sec, excluded) {
+  const c = DATA.courses[id], open = ui.open === id, k = slug(id), must = st.must.includes(id);
+  const untimed = !c.secs.some((s) => s.m);
+  let sub = '', issue = '';
+  if (excluded) issue = 'Every section is ruled out by your filters (earliest time, Fridays or full classes).';
+  else if (sec) sub = `Section ${sec.section} · ${meetText(sec)} · ${seatText(sec)}`;
+  else if (untimed) sub = 'No set meeting time';
+  else sub = 'Not in the schedule shown';
   let body = '';
   if (open) {
     const pinned = st.pins[id] || '';
@@ -321,41 +360,68 @@ function classRow(id, i, sec, problem) {
     body = `<div class="cbody" id="cb-${k}">
       ${sec ? `<p><span class="muted">Class number</span> ${esc(sec.classNo)} · ${sec.hours ? sec.hours + ' credits · ' : ''}${esc(modeText(sec))}<br><span class="muted">Meets</span> ${esc(sec.dates)}</p>` : ''}
       ${focusOf(id).length ? `<p><span class="muted">Focus capacity</span> ${focusOf(id).map((g) => esc(FOCUS[g])).join(', ')}</p>` : ''}
-      ${problem ? `<p>${esc(problem.msg)}</p>` : ''}
-      <div class="actions"><label>Section <select data-change="pin" data-id="${esc(id)}" id="sp-${k}"><option value="">Automatic (best fit)</option>${opts}</select></label>
+      ${issue ? `<p>${esc(issue)}</p>` : ''}
+      <div class="actions"><label>Section <select data-change="pin" data-id="${esc(id)}" id="sp-${k}"><option value="">Any section (try them all)</option>${opts}</select></label>
         <button class="btn small danger" data-act="remove" data-id="${esc(id)}">Remove</button></div></div>`;
   }
-  return `<div class="crow ${open ? 'open' : ''}"><button class="chead" data-act="open" data-id="${esc(id)}" id="ch-${k}" aria-expanded="${open}" aria-controls="cb-${k}"><span class="dot" style="background:${PALETTE[i % PALETTE.length]}" aria-hidden="true"></span>
-    <span><span class="cname"><b>${esc(id)}</b>${esc(c.name)}</span>${sub ? `<span class="csub">${esc(sub)}</span>` : ''}${problem && problem.kind !== 'none' ? `<span class="cissue">Not on the calendar: ${esc(problem.kind === 'conflict' ? 'time conflict' : 'filtered out')}</span>` : problem ? `<span class="csub">No set meeting time</span>` : ''}</span>
-    <span></span></button>${body}</div>`;
+  return `<div class="crow ${open ? 'open' : ''} ${must ? 'must' : ''}"><button class="chead" data-act="open" data-id="${esc(id)}" id="ch-${k}" aria-expanded="${open}" aria-controls="cb-${k}"><span class="dot" style="background:${PALETTE[i % PALETTE.length]}" aria-hidden="true"></span>
+    <span><span class="cname"><b>${esc(id)}</b>${esc(c.name)}</span>${sub ? `<span class="csub">${esc(sub)}</span>` : ''}${issue ? `<span class="cissue">Left out: filtered</span>` : ''}</span>
+    <span></span></button><button class="musts" id="mb-${k}" data-act="must" data-id="${esc(id)}" aria-pressed="${must}" title="Every schedule will include ${esc(id)}">${must ? '★ Must have' : '☆ Must have'}</button>${body}</div>`;
+}
+
+const dayCount = (secs) => new Set(secs.flatMap((s) => (s.m ? s.m.days : []))).size;
+const spanText = (secs) => { const t = secs.filter((s) => s.m); return t.length ? `${fmtShort(Math.min(...t.map((s) => s.m.start)))}–${fmtShort(Math.max(...t.map((s) => s.m.end)))}` : ''; };
+
+function resultsPane(g) {
+  if (!st.picks.length) return `<div class="note"><h2>Add the classes you're considering</h2><p>Add 10 to 12 classes you'd be happy to take. Mark the ones you won't give up as <b>Must have</b>. RegiSTAR then builds every schedule within your credit range that has no time conflicts. Every section is a real ${esc(TERMS[0].label)} section from UNC Class Search.</p></div>`;
+  const skipped = Object.entries(g.excluded).map(([id]) => `<div class="attn" role="alert">${esc(id)} is left out: every section is ruled out by your filters.</div>`).join('');
+  const missingMust = st.must.filter((id) => g.excluded[id]);
+  if (!g.pool.length) return `${skipped}<div class="note"><h2>No usable classes</h2><p>Your filters rule out every class on the list. Loosen the earliest time, Fridays or full classes.</p></div>`;
+  if (g.mustCredits > g.hi) return `${skipped}<div class="note"><h2>Must-haves exceed the credit range</h2><p>Your must-have classes alone are ${g.mustCredits} credits and the most you allow is ${g.hi}. Raise the maximum or un-mark some.</p></div>`;
+  if (g.poolCredits < g.lo) return `${skipped}<div class="note"><h2>Not enough classes</h2><p>The classes on your list add up to only ${g.poolCredits} credits, below your minimum of ${g.lo}. Add more classes or lower the minimum.</p></div>`;
+  if (!g.combos.length) return `${skipped}<div class="note"><h2>No schedule works</h2><p>${missingMust.length ? `${esc(missingMust.join(', '))} can't fit with your filters. ` : ''}No combination of ${g.lo}–${g.hi} credits${st.must.length ? ' that includes your must-haves' : ''} fits without a time conflict. Try un-marking a must-have, unlocking a section you picked, widening the credit range, or adding more classes.</p></div>`;
+  let cur = g.combos.find((c) => c.key === ui.sel);
+  if (!cur) { cur = g.combos[0]; ui.sel = cur.key; ui.alt = 0; }
+  const alt = Math.min(ui.alt, cur.alts.length - 1), secs = cur.alts[alt];
+  const entries = secs.map((sec) => ({ id: sec.course, i: st.picks.indexOf(sec.course), sec })).filter((e) => e.sec.m);
+  const shown = g.combos.slice(0, 40);
+  const list = shown.map((c, n) => {
+    const a = c.alts[0], cr = a.reduce((t, s) => t + s.hours, 0);
+    return `<button class="combo ${c.key === cur.key ? 'on' : ''}" data-act="combo" data-id="${esc(c.key)}" aria-pressed="${c.key === cur.key}"><span class="cn">${n + 1}</span><span class="cm">${c.ids.map((id) => `<b class="${st.must.includes(id) ? 'm' : ''}">${esc(id)}</b>`).join(' ')}</span><small>${dayCount(a)} day${dayCount(a) === 1 ? '' : 's'} · ${cr} cr · ${esc(spanText(a))}</small></button>`;
+  }).join('');
+  const reg = secs.map((s) => `<tr><td><b>${esc(s.course)}</b></td><td>${esc(s.section)}</td><td>${esc(s.classNo)}</td><td>${esc(meetText(s))}</td><td>${esc(seatText(s))}</td></tr>`).join('');
+  const total = secs.reduce((t, s) => t + s.hours, 0);
+  const more = g.combos.length > shown.length ? `<p class="addmsg">Top ${shown.length} of ${g.combos.length} shown. Mark must-haves or narrow the credit range.</p>` : '';
+  return `${skipped}<div class="selhead" id="selhead"><h2>Schedule ${g.combos.indexOf(cur) + 1} of ${g.combos.length}${g.capped ? '+' : ''} · ${total} credits</h2>${cur.alts.length > 1 ? `<span class="altnav"><button class="btn small" data-act="alt" data-id="-1" ${alt === 0 ? 'disabled' : ''} aria-label="Previous section arrangement">‹</button><span>Section choice ${alt + 1} of ${cur.nAlts > cur.alts.length ? cur.alts.length + '+' : cur.alts.length}</span><button class="btn small" data-act="alt" data-id="1" ${alt === cur.alts.length - 1 ? 'disabled' : ''} aria-label="Next section arrangement">›</button></span>` : ''}</div>
+    ${entries.length ? calendar(entries) : '<p class="muted">None of these classes have a set meeting time.</p>'}
+    <table class="regtable"><caption class="sr">Sections in this schedule</caption><thead><tr><th>Class</th><th>Section</th><th>Class no.</th><th>Meets</th><th>Seats</th></tr></thead><tbody>${reg}</tbody></table>
+    <div class="combohead"><h2>All ${g.combos.length}${g.capped ? '+' : ''} schedule${g.combos.length === 1 ? '' : 's'} of ${g.lo}–${g.hi} credits</h2>
+    <p class="muted">${st.must.length ? `All include ${esc(st.must.filter((m) => !g.excluded[m]).join(', '))}. ` : 'No must-haves set. '}Best first: fewest days on campus, then least waiting between classes. Click one to see it above.${g.capped ? ' Showing the best of a very large number; mark more must-haves or narrow the credit range.' : ''}</p></div>
+    <div class="combos" role="group" aria-label="Schedules">${list}</div>${more}`;
 }
 
 function renderApp() {
   const p = st.prefs;
-  const { picks, problems } = solve();
-  const placed = st.picks.map((id, i) => ({ id, i, sec: picks[id] })).filter((e) => e.sec && e.sec.m);
-  const credits = st.picks.reduce((n, id) => n + (picks[id]?.hours || 0), 0);
-  const conflicts = Object.entries(problems).filter(([, x]) => x.kind === 'conflict' || x.kind === 'filters');
+  const g = generate();
+  const cur = g.combos.find((c) => c.key === ui.sel) || g.combos[0];
+  const curSecs = cur ? cur.alts[Math.min(ui.alt, cur.alts.length - 1)] : [];
+  const secOf = (id) => curSecs.find((s) => s.course === id) || null;
   const when = new Date(DATA.scrapedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
   const toolbar = `<div class="toolbar"><label class="tb">Semester<select data-change="term" id="sem">${TERMS.map((t) => `<option value="${t.key}" selected>${t.label}</option>`).join('')}</select></label>
+    <div class="tb" role="group" aria-labelledby="cr-l"><span id="cr-l">Credits per schedule</span><span class="crange"><input type="number" inputmode="numeric" min="0" max="30" step="1" value="${p.credMin}" data-change="pref" data-k="credMin" id="pf-cmin" aria-label="Minimum credits"><span aria-hidden="true">to</span><input type="number" inputmode="numeric" min="0" max="30" step="1" value="${p.credMax}" data-change="pref" data-k="credMax" id="pf-cmax" aria-label="Maximum credits"></span></div>
     <label class="tb">Earliest class<select data-change="pref" data-k="earliest" id="pf-earliest">${EARLIEST.map(([x, l]) => `<option value="${x}" ${p.earliest === x ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="tb check"><input type="checkbox" data-change="pref" data-k="noFri" id="pf-nofri" ${p.noFri ? 'checked' : ''}> No Fridays</label>
     <label class="tb check"><input type="checkbox" data-change="pref" data-k="full" id="pf-full" ${p.full ? 'checked' : ''}> Include full classes</label>
     ${st.picks.length ? `<span class="tb-end"><button class="btn small" data-act="clear">Clear all</button></span>` : ''}</div>`;
 
-  const add = `<div class="addbox"><label for="q">Find a class</label>${filtersHtml()}<input type="search" placeholder="Code or name, like COMP 210 or statistics" value="${esc(ui.q)}" data-input="q" id="q" autocomplete="off"><div id="results" aria-live="polite">${resultsHtml()}</div></div>`;
-
-  let right;
-  if (!st.picks.length) right = `<div class="note"><h2>No classes yet</h2><p>Search for a class on the left. Every class shown is a real ${esc(TERMS[0].label)} section from UNC Class Search, so the times are the ones you would register for.</p></div>`;
-  else if (!placed.length) right = `<div class="note"><h2>Nothing with a meeting time</h2><p>${conflicts.length ? 'The classes on your list cannot be placed with your current filters.' : 'The classes on your list have no set meeting time, so there is nothing to draw.'}</p></div>`;
-  else right = `${conflicts.map(([id, x]) => `<div class="attn" role="alert">${esc(id)}: ${esc(x.msg)}</div>`).join('')}${calendar(placed)}`;
-
+  const add = `<div class="addbox"><label for="q">Add a class to consider</label>${filtersHtml()}<input type="search" placeholder="Code or name, like COMP 210 or statistics" value="${esc(ui.q)}" data-input="q" id="q" autocomplete="off"><div id="results" aria-live="polite">${resultsHtml()}</div></div>`;
+  const n = st.picks.length;
   return `<div class="tscreen">${toolbar}
-    <div class="thead"><h1 id="term-h">${TERMS[0].label}</h1><span class="muted">${credits} credit${credits === 1 ? '' : 's'} · ${st.picks.length} class${st.picks.length === 1 ? '' : 'es'}</span></div>
-    <div class="classes">${st.picks.map((id, i) => classRow(id, i, picks[id], problems[id])).join('')}${add}
+    <div class="thead"><h1 id="term-h">${TERMS[0].label}</h1><span class="muted">${n} class${n === 1 ? '' : 'es'} considered${n && n < 10 ? ' · add a few more for more options' : ''} · ${st.must.length} must-have</span></div>
+    <div class="classes">${st.picks.map((id, i) => classRow(id, i, secOf(id), g.excluded[id])).join('')}${add}
       <p class="hint">Real sections from UNC Class Search, pulled ${esc(when)}. Seat counts change as students register, so check Connect Carolina before you enroll. Instructors and rooms are not included in this source.</p></div>
-    <div class="pane">${right}</div></div>`;
+    <div class="pane">${resultsPane(g)}</div></div>`;
 }
 
 const ICONS = {
@@ -401,7 +467,7 @@ document.addEventListener('click', (e) => {
     case 'open': ui.open = ui.open === id ? null : id; render(); break;
     case 'day': ui.day = id; render(); break;
     case 'tab': st.tab = id; save(); render(); window.scrollTo(0, 0); break;
-    case 'start': { const sm = SAMPLES[id]; st = { ...blank(), student: id, picks: [...sm.picks], pins: {} }; save(); render(); break; }
+    case 'start': { const sm = SAMPLES[id]; st = { ...blank(), student: id, picks: [...sm.picks], must: [...(sm.must || [])], pins: {} }; ui.sel = ''; ui.alt = 0; save(); render(); break; }
     case 'switch': {
       const before = JSON.stringify(st);
       st = blank(); save(); render();
@@ -420,13 +486,16 @@ document.addEventListener('click', (e) => {
       ui.q = ''; ui.open = null; save(); render(); document.getElementById('q')?.focus(); break;
     case 'remove': {
       const before = JSON.stringify(st);
-      st.picks = st.picks.filter((x) => x !== id); delete st.pins[id]; ui.open = null; save(); render();
+      st.picks = st.picks.filter((x) => x !== id); st.must = st.must.filter((x) => x !== id); delete st.pins[id]; ui.open = null; save(); render();
       toast(`Removed ${id}.`, 'Undo', () => { st = JSON.parse(before); save(); render(); });
       break;
     }
+    case 'must': st.must = st.must.includes(id) ? st.must.filter((x) => x !== id) : [...st.must, id]; save(); render(); break;
+    case 'combo': ui.sel = id; ui.alt = 0; render(); document.getElementById('selhead')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); break;
+    case 'alt': ui.alt = Math.max(0, ui.alt + Number(id)); render(); break;
     case 'clear': {
       const before = JSON.stringify(st);
-      st.picks = []; st.pins = {}; ui.open = null; save(); render();
+      st.picks = []; st.must = []; st.pins = {}; ui.open = null; save(); render();
       toast('Cleared your classes.', 'Undo', () => { st = JSON.parse(before); save(); render(); });
       break;
     }
@@ -436,7 +505,14 @@ document.addEventListener('click', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target.closest('[data-change]'); if (!el || !DATA) return;
   if (el.dataset.change === 'pin') { if (el.value) st.pins[el.dataset.id] = el.value; else delete st.pins[el.dataset.id]; }
-  else if (el.dataset.change === 'pref') st.prefs[el.dataset.k] = el.type === 'checkbox' ? el.checked : Number(el.value);
+  else if (el.dataset.change === 'pref') {
+    const k = el.dataset.k;
+    if (k === 'credMin' || k === 'credMax') {
+      const v = Math.max(0, Math.min(30, Math.round(Number(el.value) || 0)));
+      st.prefs[k] = v;
+      if (st.prefs.credMin > st.prefs.credMax) st.prefs[k === 'credMin' ? 'credMax' : 'credMin'] = v;
+    } else st.prefs[k] = el.type === 'checkbox' ? el.checked : Number(el.value);
+  }
   else return;
   save(); render();
 });
