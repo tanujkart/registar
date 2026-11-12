@@ -138,7 +138,7 @@ let st = (() => {
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.picks)) return { ...blank(), ...s, plan: { terms: {}, abroad: {}, ...s.plan }, prefs: { ...blank().prefs, ...s.prefs } }; } catch { /* fall through */ }
   return blank();
 })();
-const ui = { add: null, pq: '', preq: '', pall: false, sel: '', alt: 0, with: [], limit: 40, open: null, only: null, noteUndo: null, q: '', subj: '', fc: '', day: 'M', saveError: false };
+const ui = { tt: '', add: null, pq: '', preq: '', pall: false, sel: '', alt: 0, with: [], limit: 40, open: null, only: null, noteUndo: null, q: '', subj: '', fc: '', day: 'M', saveError: false };
 function save() { try { localStorage.setItem(KEY, JSON.stringify(st)); ui.saveError = false; } catch { ui.saveError = true; } }
 
 /* ---------- scheduling ---------- */
@@ -355,7 +355,10 @@ function renderProgress() {
     return 'No class yet';
   };
   const alt = (x) => (x.major && x.id && !x.item.count && x.item.options.length > 1 ? `<small class="alt">Also accepted: ${x.item.options.filter((o) => o !== x.id).map(esc).join(', ')}</small>` : '');
+  const tt = `<section class="ttbar" aria-labelledby="tt-h"><div class="ttcopy"><h2 id="tt-h">Update from your Tar Heel Tracker</h2><p>Your Tar Heel Tracker lists the graduation requirements you've met and the credits you've completed. Upload a fresh copy before registration opens so this page matches it.</p>${ui.tt ? `<p class="ttmsg" role="status"><b>${esc(ui.tt)}</b> is selected on this device. Reading Tar Heel Tracker files isn't built yet, so nothing was uploaded and your requirements haven't changed.</p>` : ''}</div>
+    <div class="ttact"><input type="file" id="tt-file" class="filein" accept=".pdf,.html,.htm,.txt"><label for="tt-file" class="btn primary">${ui.tt ? 'Choose a different file' : 'Upload Tar Heel Tracker'}</label></div></section>`;
   return `<div class="progress"><div class="thead"><h1>Graduation progress</h1><span class="muted">${esc(sm.name)}${p.majorTitle ? ' · ' + esc(p.majorTitle) : ''}</span></div>
+    ${tt}
     <section class="hero" aria-labelledby="pc1"><div class="heropie">${pie(['done', 'inprog', 'planned', 'open'].map((k) => ({ v: n(k), color: STATUS[k][1] })), label)}</div>
       <div class="herotext"><h2 id="pc1" class="eyebrow">Graduation requirements</h2>
         <p class="big"><b>${n('done')}</b> of ${total} done</p>
@@ -736,6 +739,10 @@ document.addEventListener('change', (e) => {
   }
   else return;
   save(); render();
+});
+document.addEventListener('change', (e) => {
+  if (e.target.id !== 'tt-file') return;
+  ui.tt = e.target.files[0]?.name || ''; render(); document.getElementById('tt-file')?.nextElementSibling?.focus?.();
 });
 document.addEventListener('input', (e) => {
   if (e.target.id === 'pq') { ui.pq = e.target.value; document.getElementById('pres').innerHTML = planResultsHtml(); return; }

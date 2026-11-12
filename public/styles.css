@@ -624,3 +624,14 @@ button.chip.open:hover{border-style:solid}
 .donegrid li { padding: 8px 0; border-top: 1px solid var(--line); }
 .donegrid small { color: var(--muted); }
 .yearrow.earlier { margin-top: 8px; }
+
+/* Tar Heel Tracker upload */
+.ttbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px 28px; margin: 8px 0 18px; padding: 16px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 1px 2px rgba(19, 41, 75, .05); }
+.ttcopy { flex: 1 1 420px; min-width: 0; }
+.ttcopy h2 { font-size: var(--fs-lg, 1.15rem); margin: 0 0 4px; }
+.ttcopy p { margin: 0; color: var(--ink-2, var(--muted)); max-width: 70ch; }
+.ttcopy .ttmsg { margin-top: 8px; padding: 8px 12px; background: var(--warn-bg); border-radius: 8px; color: var(--ink); }
+.ttact { flex: none; }
+.filein { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.ttact .btn { cursor: pointer; }
+.filein:focus-visible + .btn { outline: 3px solid var(--focus, #2f6f99); outline-offset: 2px; }
