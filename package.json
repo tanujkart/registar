@@ -2,6 +2,8 @@
   "name": "registar",
   "version": "0.1.0",
   "private": true,
-  "description": "RegiSTAR - multi-semester schedule planner for UNC students (MVP, synthetic data)",
-  "scripts": { "start": "node server.js" }
+  "description": "RegiSTAR - UNC semester scheduler and 4-year planner built on real UNC Class Search and catalog data",
+  "scripts": {
+    "start": "node server.js"
+  }
 }
