@@ -1,0 +1,7 @@
+{
+  "name": "registar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RegiSTAR - multi-semester schedule planner for UNC students (MVP, synthetic data)",
+  "scripts": { "start": "node server.js" }
+}
