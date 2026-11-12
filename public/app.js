@@ -77,6 +77,16 @@ function parseMeeting(sched) {
   const days = (m[1].match(/TH|SU|M|T|W|F|S/g) || []).map((d) => (d === 'TH' ? 'R' : d === 'SU' ? 'U' : d));
   return { days, start: mins(m[2], m[3], m[4]), end: mins(m[5], m[6], m[7]) };
 }
+// SAMPLE DATA: UNC's Class Search publishes no instructors, so names and ratings are invented (stable per class number).
+// Replace sampleInst() with real instructor + Rate My Professors data if a source becomes available.
+const SURNAMES = ['Aldridge', 'Brennan', 'Castellan', 'Delacroix', 'Eastwood', 'Fairbanks', 'Galloway', 'Hartwell', 'Ironside', 'Jessup', 'Kingsley', 'Lockhart', 'Marlowe', 'Northcott', 'Ostrander', 'Pemberton', 'Quill', 'Ravenscroft', 'Sutherland', 'Thackeray', 'Underhill', 'Vance', 'Whitlock', 'Yarrow'];
+const INITIALS = 'ABCDEFGHJKLMNPRSTW';
+function sampleInst(classNo) {
+  let h = 2166136261;
+  for (const ch of String(classNo)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  const r = (n) => { h = Math.imul(h ^ (h >>> 15), 2246822507) >>> 0; return h % n; };
+  return { name: `${INITIALS[r(INITIALS.length)]}. ${SURNAMES[r(SURNAMES.length)]}`, rating: (24 + r(27)) / 10, n: 5 + r(116) };
+}
 async function load() {
   const t = TERMS[0];
   try {
@@ -86,24 +96,25 @@ async function load() {
     const courses = {};
     for (const s of j.sections) {
       const c = (courses[s.id] ||= { id: s.id, name: s.name, secs: [] });
-      c.secs.push({ course: s.id, section: s.section, classNo: s.classNo, hours: parseFloat(s.hours) || 0, mode: s.mode, seats: s.seats, schedule: s.schedule, dates: s.dates, m: parseMeeting(s.schedule) });
+      c.secs.push({ course: s.id, section: s.section, classNo: s.classNo, hours: parseFloat(s.hours) || 0, mode: s.mode, seats: s.seats, schedule: s.schedule, dates: s.dates, m: parseMeeting(s.schedule), inst: sampleInst(s.classNo) });
     }
     const list = Object.values(courses);
     for (const c of list) c.key = c.id.replace(/\s/g, '').toLowerCase();
     DATA = { term: j.term, scrapedAt: j.scrapedAt, courses, list, subjects: [...new Set(list.map((c) => c.id.split(' ')[0]))].sort() };
     try { const cr = await fetch('data/catalog.json'); if (cr.ok) CAT = (await cr.json()).courses; } catch { /* focus filter stays off */ }
     try { const mr = await fetch('data/majors.json'); if (mr.ok) MAJORS = (await mr.json()).majors; } catch { /* major requirements stay off */ }
+    st.picks = st.picks.filter((id) => courses[id]); st.must = st.must.filter((id) => courses[id]); // only classes with Spring sections
     if (CAT) for (const c of list) if (CAT[c.id]?.n) c.name = CAT[c.id].n; // full catalog titles beat Class Search abbreviations
   } catch (e) { loadError = String(e.message || e); }
 }
 
 /* ---------- state ---------- */
-const blank = () => ({ student: null, tab: 'sched', picks: [], must: [], pins: {}, prefs: { earliest: 480, noFri: false, full: true, credMin: 12, credMax: 18 } });
+const blank = () => ({ student: null, tab: 'sched', picks: [], must: [], pins: {}, prefs: { earliest: 480, noFri: false, full: true, credMin: 12, credMax: 18, minRating: 0, sort: 'gaps' } });
 let st = (() => {
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.picks)) return { ...blank(), ...s, prefs: { ...blank().prefs, ...s.prefs } }; } catch { /* fall through */ }
   return blank();
 })();
-const ui = { sel: '', alt: 0, open: null, only: null, noteUndo: null, q: '', subj: '', fc: '', day: 'M', saveError: false };
+const ui = { sel: '', alt: 0, with: [], limit: 40, open: null, only: null, noteUndo: null, q: '', subj: '', fc: '', day: 'M', saveError: false };
 function save() { try { localStorage.setItem(KEY, JSON.stringify(st)); ui.saveError = false; } catch { ui.saveError = true; } }
 
 /* ---------- scheduling ---------- */
@@ -127,7 +138,7 @@ function poolInfo() {
       const timed = c.secs.filter((s) => s.m);
       if (!timed.length) opts = [c.secs[0]];
       else {
-        opts = timed.filter((s) => s.m.start >= p.earliest && !(p.noFri && s.m.days.includes('F')) && (p.full || s.seats > 0));
+        opts = timed.filter((s) => s.m.start >= p.earliest && !(p.noFri && s.m.days.includes('F')) && (p.full || s.seats > 0) && s.inst.rating >= (p.minRating || 0));
         if (!opts.length) { out[id] = 'filters'; continue; }
         opts.sort((a, b) => (b.seats > 0) - (a.seats > 0) || a.section.localeCompare(b.section));
       }
@@ -148,19 +159,21 @@ function assignments(list, limit) {
   })(0);
   return out;
 }
-// Lower is better: fewer days on campus, then less dead time between classes, then avoid full sections.
+// Lower is better: least free time between classes on the same day, then avoid full sections. Days on campus are not scored.
 function scoreOf(a) {
   const byDay = {}; let full = 0;
   for (const s of a) { if (s.seats <= 0) full++; if (s.m) for (const d of s.m.days) (byDay[d] ||= []).push(s.m); }
   let gap = 0;
   for (const d in byDay) { const l = byDay[d].sort((x, y) => x.start - y.start); for (let i = 1; i < l.length; i++) gap += Math.max(0, l[i].start - l[i - 1].end); }
-  return Object.keys(byDay).length * 1000 + gap + full * 600;
+  const base = gap + full * 600;
+  if (st.prefs.sort !== 'rating') return base;
+  return (5 - a.reduce((t, x) => t + x.inst.rating, 0) / a.length) * 20000 + base;
 }
 function generate() {
   const { pool, excluded } = poolInfo();
   const lo = st.prefs.credMin, hi = st.prefs.credMax;
   const cr = (c) => Math.min(...c.opts.map((x) => x.hours)), crMax = (c) => Math.max(...c.opts.map((x) => x.hours));
-  const res = { pool, excluded, lo, hi, combos: [], capped: false, mustCredits: pool.filter((c) => c.must).reduce((t, c) => t + cr(c), 0), poolCredits: pool.reduce((t, c) => t + crMax(c), 0) };
+  const res = { sortRating: st.prefs.sort === 'rating', pool, excluded, lo, hi, combos: [], capped: false, mustCredits: pool.filter((c) => c.must).reduce((t, c) => t + cr(c), 0), poolCredits: pool.reduce((t, c) => t + crMax(c), 0) };
   if (!pool.length || res.mustCredits > hi || res.poolCredits < lo) return res;
   const walk = (i, chosen, min, maxLeft) => {
     if (res.combos.length >= MAX_COMBOS) { res.capped = true; return; }
@@ -178,6 +191,8 @@ function generate() {
   };
   walk(0, [], 0, res.poolCredits);
   res.combos.sort((x, y) => x.score - y.score || x.key.localeCompare(y.key));
+  res.counts = {};
+  for (const c of res.combos) for (const id of c.ids) res.counts[id] = (res.counts[id] || 0) + 1;
   return res;
 }
 
@@ -345,18 +360,20 @@ function calendar(entries) {
   return `${tabs}<div class="cal" style="grid-template-columns:44px repeat(${days.length},1fr)" role="group" aria-label="Weekly schedule"><div></div>${days.map((d) => `<div class="dh">${DAY_SHORT[d]}</div>`).join('')}<div class="hrs" aria-hidden="true">${hours.map((h) => `<div>${((h + 11) % 12) + 1}${h < 12 ? 'a' : 'p'}</div>`).join('')}</div>${cols}</div>`;
 }
 
-function classRow(id, i, sec, excluded) {
+function classRow(id, i, sec, excluded, cover) {
   const c = DATA.courses[id], open = ui.open === id, k = slug(id), must = st.must.includes(id);
   const untimed = !c.secs.some((s) => s.m);
   let sub = '', issue = '';
   if (excluded) issue = 'Every section is ruled out by your filters (earliest time, Fridays or full classes).';
-  else if (sec) sub = `Section ${sec.section} · ${meetText(sec)} · ${seatText(sec)}`;
+  else if (sec) sub = `Section ${sec.section} · ${meetText(sec)} · ${seatText(sec)} · Dr. ${sec.inst.name} ${stars(sec.inst)}`;
   else if (untimed) sub = 'No set meeting time';
   else sub = 'Not in the schedule shown';
+  const n = cover?.[id] || 0;
+  const covText = excluded ? '' : n ? `In ${n} of ${cover.total} schedules` : 'In no schedule: always conflicts with your must-haves, other classes or filters';
   let body = '';
   if (open) {
     const pinned = st.pins[id] || '';
-    const opts = c.secs.map((s) => `<option value="${s.classNo}" ${pinned === s.classNo ? 'selected' : ''}>${esc(s.section)} · ${esc(meetText(s))} · ${esc(seatText(s))}</option>`).join('');
+    const opts = c.secs.map((s) => `<option value="${s.classNo}" ${pinned === s.classNo ? 'selected' : ''}>${esc(s.section)} · ${esc(meetText(s))} · ${esc(seatText(s))} · ${esc(stars(s.inst))}</option>`).join('');
     body = `<div class="cbody" id="cb-${k}">
       ${sec ? `<p><span class="muted">Class number</span> ${esc(sec.classNo)} · ${sec.hours ? sec.hours + ' credits · ' : ''}${esc(modeText(sec))}<br><span class="muted">Meets</span> ${esc(sec.dates)}</p>` : ''}
       ${focusOf(id).length ? `<p><span class="muted">Focus capacity</span> ${focusOf(id).map((g) => esc(FOCUS[g])).join(', ')}</p>` : ''}
@@ -365,10 +382,12 @@ function classRow(id, i, sec, excluded) {
         <button class="btn small danger" data-act="remove" data-id="${esc(id)}">Remove</button></div></div>`;
   }
   return `<div class="crow ${open ? 'open' : ''} ${must ? 'must' : ''}"><button class="chead" data-act="open" data-id="${esc(id)}" id="ch-${k}" aria-expanded="${open}" aria-controls="cb-${k}"><span class="dot" style="background:${PALETTE[i % PALETTE.length]}" aria-hidden="true"></span>
-    <span><span class="cname"><b>${esc(id)}</b>${esc(c.name)}</span>${sub ? `<span class="csub">${esc(sub)}</span>` : ''}${issue ? `<span class="cissue">Left out: filtered</span>` : ''}</span>
+    <span><span class="cname"><b>${esc(id)}</b>${esc(c.name)}</span>${sub ? `<span class="csub">${esc(sub)}</span>` : ''}${covText ? `<span class="csub ${n ? '' : 'none'}">${esc(covText)}</span>` : ''}${issue ? `<span class="cissue">Left out: filtered</span>` : ''}</span>
     <span></span></button><button class="musts" id="mb-${k}" data-act="must" data-id="${esc(id)}" aria-pressed="${must}" title="Every schedule will include ${esc(id)}">${must ? '★ Must have' : '☆ Must have'}</button>${body}</div>`;
 }
 
+const stars = (i) => `★ ${i.rating.toFixed(1)}`;
+const avgRating = (secs) => secs.reduce((t, x) => t + x.inst.rating, 0) / secs.length;
 const dayCount = (secs) => new Set(secs.flatMap((s) => (s.m ? s.m.days : []))).size;
 const spanText = (secs) => { const t = secs.filter((s) => s.m); return t.length ? `${fmtShort(Math.min(...t.map((s) => s.m.start)))}–${fmtShort(Math.max(...t.map((s) => s.m.end)))}` : ''; };
 
@@ -380,24 +399,29 @@ function resultsPane(g) {
   if (g.mustCredits > g.hi) return `${skipped}<div class="note"><h2>Must-haves exceed the credit range</h2><p>Your must-have classes alone are ${g.mustCredits} credits and the most you allow is ${g.hi}. Raise the maximum or un-mark some.</p></div>`;
   if (g.poolCredits < g.lo) return `${skipped}<div class="note"><h2>Not enough classes</h2><p>The classes on your list add up to only ${g.poolCredits} credits, below your minimum of ${g.lo}. Add more classes or lower the minimum.</p></div>`;
   if (!g.combos.length) return `${skipped}<div class="note"><h2>No schedule works</h2><p>${missingMust.length ? `${esc(missingMust.join(', '))} can't fit with your filters. ` : ''}No combination of ${g.lo}–${g.hi} credits${st.must.length ? ' that includes your must-haves' : ''} fits without a time conflict. Try un-marking a must-have, unlocking a section you picked, widening the credit range, or adding more classes.</p></div>`;
-  let cur = g.combos.find((c) => c.key === ui.sel);
-  if (!cur) { cur = g.combos[0]; ui.sel = cur.key; ui.alt = 0; }
+  ui.with = ui.with.filter((id) => g.counts[id]);
+  const all = ui.with.length ? g.combos.filter((c) => ui.with.every((id) => c.ids.includes(id))) : g.combos;
+  if (!all.length) ui.with = [];
+  const view = all.length ? all : g.combos;
+  let cur = view.find((c) => c.key === ui.sel);
+  if (!cur) { cur = view[0]; ui.sel = cur.key; ui.alt = 0; }
   const alt = Math.min(ui.alt, cur.alts.length - 1), secs = cur.alts[alt];
   const entries = secs.map((sec) => ({ id: sec.course, i: st.picks.indexOf(sec.course), sec })).filter((e) => e.sec.m);
-  const shown = g.combos.slice(0, 40);
+  const shown = view.slice(0, ui.limit);
   const list = shown.map((c, n) => {
     const a = c.alts[0], cr = a.reduce((t, s) => t + s.hours, 0);
-    return `<button class="combo ${c.key === cur.key ? 'on' : ''}" data-act="combo" data-id="${esc(c.key)}" aria-pressed="${c.key === cur.key}"><span class="cn">${n + 1}</span><span class="cm">${c.ids.map((id) => `<b class="${st.must.includes(id) ? 'm' : ''}">${esc(id)}</b>`).join(' ')}</span><small>${dayCount(a)} day${dayCount(a) === 1 ? '' : 's'} · ${cr} cr · ${esc(spanText(a))}</small></button>`;
+    return `<button class="combo ${c.key === cur.key ? 'on' : ''}" data-act="combo" data-id="${esc(c.key)}" aria-pressed="${c.key === cur.key}"><span class="cn">${n + 1}</span><span class="cm">${c.ids.map((id) => `<b class="${st.must.includes(id) ? 'm' : ''}">${esc(id)}</b>`).join(' ')}</span><small>${dayCount(a)} day${dayCount(a) === 1 ? '' : 's'} · ${cr} cr · ${esc(spanText(a))} · ★ ${avgRating(a).toFixed(1)}</small></button>`;
   }).join('');
-  const reg = secs.map((s) => `<tr><td><b>${esc(s.course)}</b></td><td>${esc(s.section)}</td><td>${esc(s.classNo)}</td><td>${esc(meetText(s))}</td><td>${esc(seatText(s))}</td></tr>`).join('');
+  const reg = secs.map((s) => `<tr><td><b>${esc(s.course)}</b></td><td>${esc(s.section)}</td><td>${esc(s.classNo)}</td><td>${esc(meetText(s))}</td><td>${esc(seatText(s))}</td><td>Dr. ${esc(s.inst.name)}<br><small>${esc(stars(s.inst))} · ${s.inst.n} ratings</small></td></tr>`).join('');
   const total = secs.reduce((t, s) => t + s.hours, 0);
-  const more = g.combos.length > shown.length ? `<p class="addmsg">Top ${shown.length} of ${g.combos.length} shown. Mark must-haves or narrow the credit range.</p>` : '';
-  return `${skipped}<div class="selhead" id="selhead"><h2>Schedule ${g.combos.indexOf(cur) + 1} of ${g.combos.length}${g.capped ? '+' : ''} · ${total} credits</h2>${cur.alts.length > 1 ? `<span class="altnav"><button class="btn small" data-act="alt" data-id="-1" ${alt === 0 ? 'disabled' : ''} aria-label="Previous section arrangement">‹</button><span>Section choice ${alt + 1} of ${cur.nAlts > cur.alts.length ? cur.alts.length + '+' : cur.alts.length}</span><button class="btn small" data-act="alt" data-id="1" ${alt === cur.alts.length - 1 ? 'disabled' : ''} aria-label="Next section arrangement">›</button></span>` : ''}</div>
+  const more = view.length > shown.length ? `<p class="addmsg">${shown.length} of ${view.length} shown. <button class="btn small" data-act="more">Show 40 more</button></p>` : '';
+  const chips = `<div class="withbar" role="group" aria-label="Only schedules with these classes"><span class="muted">Only schedules with:</span>${g.pool.map((c) => `<button class="chip ${ui.with.includes(c.id) ? 'on' : ''}" data-act="with" data-id="${esc(c.id)}" aria-pressed="${ui.with.includes(c.id)}" ${g.counts[c.id] ? '' : 'disabled'}>${esc(c.id)} <small>${g.counts[c.id] || 0}</small></button>`).join('')}${ui.with.length ? '<button class="btn small" data-act="withclear">Clear</button>' : ''}</div>`;
+  return `${skipped}<div class="selhead" id="selhead"><h2>Schedule ${view.indexOf(cur) + 1} of ${view.length}${g.capped && !ui.with.length ? '+' : ''} · ${total} credits</h2>${cur.alts.length > 1 ? `<span class="altnav"><button class="btn small" data-act="alt" data-id="-1" ${alt === 0 ? 'disabled' : ''} aria-label="Previous section arrangement">‹</button><span>Section choice ${alt + 1} of ${cur.nAlts > cur.alts.length ? cur.alts.length + '+' : cur.alts.length}</span><button class="btn small" data-act="alt" data-id="1" ${alt === cur.alts.length - 1 ? 'disabled' : ''} aria-label="Next section arrangement">›</button></span>` : ''}</div>
     ${entries.length ? calendar(entries) : '<p class="muted">None of these classes have a set meeting time.</p>'}
-    <table class="regtable"><caption class="sr">Sections in this schedule</caption><thead><tr><th>Class</th><th>Section</th><th>Class no.</th><th>Meets</th><th>Seats</th></tr></thead><tbody>${reg}</tbody></table>
-    <div class="combohead"><h2>All ${g.combos.length}${g.capped ? '+' : ''} schedule${g.combos.length === 1 ? '' : 's'} of ${g.lo}–${g.hi} credits</h2>
-    <p class="muted">${st.must.length ? `All include ${esc(st.must.filter((m) => !g.excluded[m]).join(', '))}. ` : 'No must-haves set. '}Best first: fewest days on campus, then least waiting between classes. Click one to see it above.${g.capped ? ' Showing the best of a very large number; mark more must-haves or narrow the credit range.' : ''}</p></div>
-    <div class="combos" role="group" aria-label="Schedules">${list}</div>${more}`;
+    <table class="regtable"><caption class="sr">Sections in this schedule</caption><thead><tr><th>Class</th><th>Section</th><th>Class no.</th><th>Meets</th><th>Seats</th><th>Instructor <span class="samp">sample</span></th></tr></thead><tbody>${reg}</tbody></table>
+    <div class="combohead"><h2>${ui.with.length ? '' : 'All '}${view.length}${g.capped && !ui.with.length ? '+' : ''} schedule${view.length === 1 ? '' : 's'} of ${g.lo}–${g.hi} credits</h2>
+    <p class="muted">${st.must.length ? `All include ${esc(st.must.filter((m) => !g.excluded[m]).join(', '))}. ` : 'No must-haves set. '}${g.sortRating ? 'Best first: highest average instructor rating.' : 'Best first: least free time between classes.'} Click one to see it above.${g.capped ? ' Showing the best of a very large number; mark more must-haves or narrow the credit range.' : ''}</p></div>
+    ${chips}<div class="combos" role="group" aria-label="Schedules">${list}</div>${more}`;
 }
 
 function renderApp() {
@@ -410,6 +434,8 @@ function renderApp() {
 
   const toolbar = `<div class="toolbar"><label class="tb">Semester<select data-change="term" id="sem">${TERMS.map((t) => `<option value="${t.key}" selected>${t.label}</option>`).join('')}</select></label>
     <div class="tb" role="group" aria-labelledby="cr-l"><span id="cr-l">Credits per schedule</span><span class="crange"><input type="number" inputmode="numeric" min="0" max="30" step="1" value="${p.credMin}" data-change="pref" data-k="credMin" id="pf-cmin" aria-label="Minimum credits"><span aria-hidden="true">to</span><input type="number" inputmode="numeric" min="0" max="30" step="1" value="${p.credMax}" data-change="pref" data-k="credMax" id="pf-cmax" aria-label="Maximum credits"></span></div>
+    <label class="tb">Minimum rating<select data-change="pref" data-k="minRating" id="pf-minr">${[[0, 'Any'], [3, '3.0 and up'], [3.5, '3.5 and up'], [4, '4.0 and up']].map(([x, l]) => `<option value="${x}" ${(p.minRating || 0) === x ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="tb">Sort schedules by<select data-change="pref" data-k="sort" id="pf-sort"><option value="gaps" ${p.sort !== 'rating' ? 'selected' : ''}>Least free time between classes</option><option value="rating" ${p.sort === 'rating' ? 'selected' : ''}>Highest rated</option></select></label>
     <label class="tb">Earliest class<select data-change="pref" data-k="earliest" id="pf-earliest">${EARLIEST.map(([x, l]) => `<option value="${x}" ${p.earliest === x ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="tb check"><input type="checkbox" data-change="pref" data-k="noFri" id="pf-nofri" ${p.noFri ? 'checked' : ''}> No Fridays</label>
     <label class="tb check"><input type="checkbox" data-change="pref" data-k="full" id="pf-full" ${p.full ? 'checked' : ''}> Include full classes</label>
@@ -419,8 +445,8 @@ function renderApp() {
   const n = st.picks.length;
   return `<div class="tscreen">${toolbar}
     <div class="thead"><h1 id="term-h">${TERMS[0].label}</h1><span class="muted">${n} class${n === 1 ? '' : 'es'} considered${n && n < 10 ? ' · add a few more for more options' : ''} · ${st.must.length} must-have</span></div>
-    <div class="classes">${st.picks.map((id, i) => classRow(id, i, secOf(id), g.excluded[id])).join('')}${add}
-      <p class="hint">Real sections from UNC Class Search, pulled ${esc(when)}. Seat counts change as students register, so check Connect Carolina before you enroll. Instructors and rooms are not included in this source.</p></div>
+    <div class="classes">${st.picks.map((id, i) => classRow(id, i, secOf(id), g.excluded[id], { ...g.counts, total: g.combos.length })).join('')}${add}
+      <p class="hint">Real sections from UNC Class Search, pulled ${esc(when)}. Seat counts change as students register, so check Connect Carolina before you enroll. Instructors and rooms are not published by Class Search. <b>Instructor names and ratings shown here are sample data</b>, not real people.</p></div>
     <div class="pane">${resultsPane(g)}</div></div>`;
 }
 
@@ -491,6 +517,9 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'must': st.must = st.must.includes(id) ? st.must.filter((x) => x !== id) : [...st.must, id]; save(); render(); break;
+    case 'with': ui.with = ui.with.includes(id) ? ui.with.filter((x) => x !== id) : [...ui.with, id]; ui.limit = 40; render(); break;
+    case 'withclear': ui.with = []; render(); break;
+    case 'more': ui.limit += 40; render(); break;
     case 'combo': ui.sel = id; ui.alt = 0; render(); document.getElementById('selhead')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); break;
     case 'alt': ui.alt = Math.max(0, ui.alt + Number(id)); render(); break;
     case 'clear': {
@@ -511,7 +540,7 @@ document.addEventListener('change', (e) => {
       const v = Math.max(0, Math.min(30, Math.round(Number(el.value) || 0)));
       st.prefs[k] = v;
       if (st.prefs.credMin > st.prefs.credMax) st.prefs[k === 'credMin' ? 'credMax' : 'credMin'] = v;
-    } else st.prefs[k] = el.type === 'checkbox' ? el.checked : Number(el.value);
+    } else st.prefs[k] = el.type === 'checkbox' ? el.checked : k === 'sort' ? el.value : Number(el.value);
   }
   else return;
   save(); render();
