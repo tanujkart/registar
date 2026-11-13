@@ -1,4 +1,5 @@
-// Usage: node scrape/scrape-majors.js [slug ...]
+// Usage: node scrape/scrape-majors.js [slug ...]      saves public/data/majors.json
+//        node scrape/scrape-majors.js --minors         finds every undergraduate minor on the catalog index and saves public/data/minors.json
 // Reads each major's page on catalog.unc.edu and saves its main requirements table to public/data/majors.json.
 // Item kinds: { section, name, options:[course ids] }            one required course (options = "or" alternatives)
 //             { section, name, count, options, pattern? }       "choose N" (options listed, or a subject/number rule)
@@ -7,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const SLUGS = process.argv.slice(2).length ? process.argv.slice(2) : [
+const MINORS = process.argv.includes('--minors');
+const args = process.argv.slice(2).filter((a) => a !== '--minors');
+const SLUGS = MINORS ? [] : args.length ? args : [
   'computer-science-major-bs', 'computer-science-major-ba', 'biology-major-bs', 'biology-major-ba', 'psychology-major-bs', 'psychology-major-ba',
 ];
 const UA = { 'User-Agent': 'RegiSTAR student planner (personal project)' };
@@ -47,8 +50,13 @@ function parse(html) {
       else { cur = null; }
       continue;
     }
-    const count = WORDS[first] || (first === 'a' || first === 'an' ? 1 : 1);
-    const pat = /\b([A-Z]{3,4}) courses? numbered (\d{3}) or higher/.exec(text);
+    // "Two courses...", "Select at least two courses...", "Data Thinking (one course)": first number word in the line.
+    const anyNum = /\b(one|two|three|four|five|six|seven|eight|nine|ten)\b/i.exec(text);
+    const digit = /\b(?:choose|select|take|complete)\s+(?:at least\s+)?(\d)\b/i.exec(text);
+    const count = WORDS[first] || (digit ? Number(digit[1]) : anyNum ? WORDS[anyNum[1].toLowerCase()] : 1);
+    // "ECON courses numbered 400 or higher", "ECON courses at the 400 level", "five history (HIST) courses".
+    const pm = /\b([A-Z]{3,4}) courses? numbered (\d{3}) or higher/.exec(text) || /\b([A-Z]{3,4}) courses? at the (\d)00[- ]level/.exec(text) || /\(([A-Z]{3,4})\) courses/.exec(text);
+    const pat = pm && [null, pm[1], pm[2] ? (pm[2].length === 1 ? pm[2] + '00' : pm[2]) : '0'];
     cur = pick = { section, name: text.replace(/\.$/, ''), count, options: [], ...(pat ? { pattern: { subject: pat[1], min: Number(pat[2]), exclude: titles(cm[1]) } } : {}) };
     items.push(pick);
   }
@@ -56,17 +64,31 @@ function parse(html) {
 }
 
 const out = {};
+if (MINORS) {
+  const idx = await (await fetch('https://catalog.unc.edu/undergraduate/programs-study/', { headers: UA })).text();
+  SLUGS.push(...new Set([...idx.matchAll(/href="\/undergraduate\/programs-study\/([^"/]*minor[^"/]*)\/"/g)].map((m) => m[1])));
+  console.log(SLUGS.length, 'minors found');
+}
 for (const slug of SLUGS) {
-  const r = await fetch(`https://catalog.unc.edu/undergraduate/programs-study/${slug}/`, { headers: UA });
+  let r = null;
+  for (let tries = 0; tries < 3 && !r; tries++) {
+    try { r = await fetch(`https://catalog.unc.edu/undergraduate/programs-study/${slug}/`, { headers: UA }); } catch { await sleep(4000); }
+  }
+  if (!r) { console.log(slug, 'fetch failed'); continue; }
   if (!r.ok) { console.log(slug, 'HTTP', r.status); continue; }
   const html = await r.text();
   const title = plain((/<h1[^>]*>([\s\S]*?)<\/h1>/.exec(html) || [, slug])[1]);
   const items = parse(html);
-  out[slug] = { title, source: `https://catalog.unc.edu/undergraduate/programs-study/${slug}/`, items };
+  // A minor is only used for "classes away" when every requirement is a named course, a pick-N list that really lists N courses, or a subject/number rule,
+  // and the total is a plausible minor size. Pages that name electives only by department text or whose tables didn't parse are left out rather than guessed.
+  const total = items.reduce((n, i) => n + (i.count || 1), 0);
+  const ok = MINORS && items.length > 0 && items.length <= 12 && total >= 3 && total <= 9
+    && items.every((i) => i.options.length || i.pattern) && items.every((i) => !i.options.length || (i.count || 1) <= i.options.length);
+  out[slug] = { title, source: `https://catalog.unc.edu/undergraduate/programs-study/${slug}/`, ...(MINORS ? { ok } : {}), items };
   console.log(slug, '->', title, items.length, 'items,', items.filter((i) => !i.options.length && !i.pattern).length, 'unresolved');
   await sleep(1500);
 }
 const dir = join(here, '..', 'public', 'data');
 mkdirSync(dir, { recursive: true });
-writeFileSync(join(dir, 'majors.json'), JSON.stringify({ scrapedAt: new Date().toISOString(), majors: out }));
-console.log('wrote majors.json');
+writeFileSync(join(dir, MINORS ? 'minors.json' : 'majors.json'), JSON.stringify({ scrapedAt: new Date().toISOString(), [MINORS ? 'minors' : 'majors']: out }));
+console.log('wrote', MINORS ? 'minors.json' : 'majors.json');

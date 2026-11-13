@@ -85,6 +85,8 @@ const slug = (id) => id.replace(/\W/g, '');
 
 /* ---------- data ---------- */
 let MAJORS = null;     // majors.json: { slug: { title, items } }
+let MINORS = null;     // minors.json: { slug: { title, ok, items } }; only minors with ok:true are used for "classes away"
+let DESC = null;       // descriptions.json: { courseId: catalog description }
 let CAT = null;        // catalog.json: { courses: { id: { g: [gen-ed codes], req } } }
 let DATA = null;       // { term, scrapedAt, courses: {id: {id,name,secs:[...]}}, list: [course] }
 let loadError = '';
@@ -124,6 +126,8 @@ async function load() {
     DATA = { term: j.term, scrapedAt: j.scrapedAt, courses, list, subjects: [...new Set(list.map((c) => c.id.split(' ')[0]))].sort() };
     try { const cr = await fetch('data/catalog.json'); if (cr.ok) CAT = (await cr.json()).courses; } catch { /* focus filter stays off */ }
     try { const mr = await fetch('data/majors.json'); if (mr.ok) MAJORS = (await mr.json()).majors; } catch { /* major requirements stay off */ }
+    try { const nr = await fetch('data/minors.json'); if (nr.ok) MINORS = (await nr.json()).minors; } catch { /* minor progress stays off */ }
+    try { const dr = await fetch('data/descriptions.json'); if (dr.ok) DESC = (await dr.json()).descriptions; } catch { /* search falls back to code and name only */ }
     st.picks = st.picks.filter((id) => courses[id]); st.must = st.must.filter((id) => courses[id]); // only classes with Spring sections
     try { const fr = await fetch('data/sections-2026F.json'); if (fr.ok) { const fj = await fr.json(); FALL = new Set(fj.sections.map((x) => x.id)); for (const x of fj.sections) if (!NAMES[x.id]) NAMES[x.id] = x.name; for (const x of fj.sections) if (!FALL_HOURS[x.id] && parseFloat(x.hours)) FALL_HOURS[x.id] = parseFloat(x.hours); } } catch { /* offering pattern falls back to Spring only */ }
     SPRING = new Set(list.map((c) => c.id)); EXACT = { '2027S': SPRING, ...(FALL.size ? { '2026F': FALL } : {}) };
@@ -225,10 +229,27 @@ const focusOf = (id) => (CAT?.[id]?.g || []).filter((g) => FOCUS[g]);
 const codesOf = (id) => (id.startsWith('ABROAD ') ? ['HI-ABROAD'] : CAT?.[id]?.g || []);
 const meets = (id, key) => { const r = REQS.find((x) => x.key === key); return !!r && codesOf(id).some((g) => r.codes.includes(g)); };
 const filtersOn = () => !!(ui.subj || ui.fc || ui.only);
+// Whole-word match: "cats" matches "cats" but not "indicates" or "scatsong"; letters and digits on either side mean it isn't a word boundary.
+const wordSrc = (w) => `(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`;
+const wordRe = (w) => new RegExp(wordSrc(w), 'iu');
+// A short stretch of the description around the first match, with the matched words wrapped in <mark>.
+function snippet(text, words) {
+  let at = -1;
+  for (const w of words) { const m = wordRe(w).exec(text); if (m && (at < 0 || m.index < at)) at = m.index; }
+  if (at < 0) return '';
+  let a = Math.max(0, at - 55), b = Math.min(text.length, at + 115);
+  if (a > 0) { const sp = text.indexOf(' ', a); if (sp >= 0 && sp < at) a = sp + 1; }
+  if (b < text.length) { const sp = text.lastIndexOf(' ', b); if (sp > at) b = sp; }
+  const piece = text.slice(a, b), re = new RegExp(words.map(wordSrc).join('|'), 'giu');
+  let out = '', last = 0;
+  for (const m of piece.matchAll(re)) { out += esc(piece.slice(last, m.index)) + `<mark>${esc(m[0])}</mark>`; last = m.index + m[0].length; }
+  return `${a > 0 ? '…' : ''}${out}${esc(piece.slice(last))}${b < text.length ? '…' : ''}`;
+}
 function search(q) {
   const raw = q.trim().toLowerCase();
   if (!raw && !filtersOn()) return { hits: [], total: 0 };
   const key = raw.replace(/\s/g, ''), words = raw.split(/\s+/);
+  const descRes = DESC && raw.length >= 3 ? words.map(wordRe) : null;   // descriptions are searched by whole word only
   const sm = st.student && SAMPLES[st.student];
   const chosen = new Set([...st.picks, ...(sm ? [...sm.completed.map((c) => c.id), ...sm.inProgress] : [])]), out = [];
   for (const c of DATA.list) {
@@ -236,28 +257,36 @@ function search(q) {
     if (ui.subj && c.id.split(' ')[0] !== ui.subj) continue;
     if (ui.fc && !meets(c.id, ui.fc)) continue;
     if (ui.only && !ui.only.ids.includes(c.id)) continue;
-    let score = 1;
+    let score = 1, via = null;
     if (raw) {
       const name = c.name.toLowerCase();
       score = 0;
       if (c.key === key) score = 5; else if (c.key.startsWith(key)) score = 4; else if (c.key.includes(key)) score = 2;
-      else if (words.every((w) => name.includes(w))) score = name.startsWith(raw) ? 3 : 1;
+      else {
+        const inName = words.map((w) => name.includes(w));
+        if (inName.every(Boolean)) score = name.startsWith(raw) ? 3 : 1;
+        else if (descRes && DESC[c.id]) {
+          // Every word has to turn up somewhere: in the title, or as a whole word in the description. Title matches rank above description-only ones.
+          const d = DESC[c.id];
+          if (words.every((w, i) => inName[i] || descRes[i].test(d))) { score = 0.5; via = words.filter((w, i) => !inName[i]); }
+        }
+      }
     }
-    if (score) out.push([score, c]);
+    if (score) out.push([score, c, via]);
   }
   out.sort((a, b) => b[0] - a[0] || a[1].id.localeCompare(b[1].id, undefined, { numeric: true }));
   const limit = raw ? 8 : 20;
-  return { hits: out.slice(0, limit).map((x) => x[1]), total: out.length };
+  return { hits: out.slice(0, limit).map((x) => ({ c: x[1], via: x[2] })), total: out.length };
 }
 function resultsHtml() {
   const q = ui.q.trim();
   if (!q && !filtersOn()) return '';
   const { hits, total } = search(q);
-  if (!total) return `<p class="addmsg">${q ? `No class matches "${esc(q)}"${filtersOn() ? ' with these filters' : ''}. Try a course code like COMP 210.` : 'No classes with these filters are offered this semester.'}</p>`;
-  const rows = hits.map((c) => {
+  if (!total) return `<p class="addmsg">${q ? `No class matches "${esc(q)}"${filtersOn() ? ' with these filters' : ''}. Try a course code like COMP 210, or a whole word from the title or description.` : 'No classes with these filters are offered this semester.'}</p>`;
+  const rows = hits.map(({ c, via }) => {
     const timed = c.secs.filter((s) => s.m).length, cr = [...new Set(c.secs.map((s) => s.hours))].filter(Boolean);
     const fcs = focusOf(c.id).map((g) => `<span class="tag">${esc(FOCUS[g])}</span>`).join('');
-    return `<button class="res" data-act="add" data-id="${esc(c.id)}"><span><b>${esc(c.id)}</b> ${esc(c.name)}${fcs ? `<br>${fcs}` : ''}</span><small>${cr.length ? cr.join('–') + ' cr · ' : ''}${c.secs.length} section${c.secs.length === 1 ? '' : 's'}${timed ? '' : ', no meeting time'}</small></button>`;
+    return `<button class="res" data-act="add" data-id="${esc(c.id)}"><span><b>${esc(c.id)}</b> ${esc(c.name)}${fcs ? `<br>${fcs}` : ''}${via ? `<br><span class="snip"><span class="snipl">In description:</span> ${snippet(DESC[c.id], via)}</span>` : ''}</span><small>${cr.length ? cr.join('–') + ' cr · ' : ''}${c.secs.length} section${c.secs.length === 1 ? '' : 's'}${timed ? '' : ', no meeting time'}</small></button>`;
   }).join('');
   return rows + (total > hits.length ? `<p class="addmsg">${hits.length} of ${total} shown. Keep typing or add a filter to narrow.</p>` : '');
 }
@@ -287,19 +316,23 @@ function slotFits(slot, id) {
   const p = it.pattern;
   return !!p && id.startsWith(p.subject + ' ') && courseNum(id) >= p.min && !p.exclude.includes(id) && !/\d[A-Z]$/.test(id);
 }
-function majorSlots() {
-  const mj = MAJORS?.[studentOf().major];
-  if (!mj) return { slots: [], untracked: [], title: '' };
+// One slot per class a program asks for; "choose 3" becomes 3 slots. Items with no named courses or number rule can't be checked and are returned as untracked.
+function buildSlots(mj, prefix, major) {
   const slots = [], untracked = [];
   mj.items.forEach((it, i) => {
     if (!it.options.length && !it.pattern) { untracked.push(it.name.replace(/:$/, '')); return; }
     const n = it.count || 1;
     for (let k = 1; k <= n; k++) {
-      const base = it.pattern ? `${it.pattern.subject} course numbered ${it.pattern.min} or higher` : it.name.replace(/:$/, '');
-      slots.push({ key: `maj${i}-${k}`, group: `${mj.title} · ${it.section || 'Requirements'}`, name: n > 1 ? `${base} (${k} of ${n})` : base, item: it, major: true });
+      const base = it.pattern && it.pattern.min >= 100 ? `${it.pattern.subject} course numbered ${it.pattern.min} or higher` : it.pattern ? `${it.pattern.subject} course` : it.name.replace(/:$/, '');
+      slots.push({ key: `${prefix}${i}-${k}`, group: `${mj.title} · ${it.section || 'Requirements'}`, name: n > 1 ? `${base} (${k} of ${n})` : base, item: it, major });
     }
   });
-  return { slots, untracked, title: mj.title };
+  return { slots, untracked };
+}
+function majorSlots() {
+  const mj = MAJORS?.[studentOf().major];
+  if (!mj) return { slots: [], untracked: [], title: '' };
+  return { ...buildSlots(mj, 'maj', true), title: mj.title };
 }
 // Each class fills at most one slot in the list it is matched against, so one class is never counted twice there.
 function matchSlots(slots, ids, taken) {
@@ -315,9 +348,30 @@ function matchSlots(slots, ids, taken) {
   for (const id of ids) place(id, new Set());
   return owner;
 }
-function progress() {
+function courseLists() {
   const sm = studentOf();
   const done = sm.completed.map((c) => c.id), inprog = sm.inProgress, planned = [...termsBetween('2026F', sm.grad).flatMap((k) => [...(st.plan.terms[k] || []), ...(Object.hasOwn(st.plan.abroad, k) ? ['ABROAD ' + k] : [])])].filter((id) => !done.includes(id) && !inprog.includes(id));
+  return { done, inprog, planned };
+}
+// How far the student is from each minor, from completed + in-progress + 4-year-plan classes. Only minors whose requirements we can count reliably (ok in minors.json).
+// Minors in the same field as the major are skipped (UNC doesn't allow a minor in your own major's discipline).
+function minorsProgress() {
+  if (!MINORS) return [];
+  const { done, inprog, planned } = courseLists(), majBase = studentOf().major.replace(/-major.*$/, '');
+  const out = [];
+  for (const [slug, mn] of Object.entries(MINORS)) {
+    if (!mn.ok || slug.replace(/-minor$/, '') === majBase) continue;
+    const { slots } = buildSlots(mn, `min-${slug}-`, false);
+    if (!slots.length) continue;
+    const a = matchSlots(slots, done, {}), b = matchSlots(slots, inprog, a), c = matchSlots(slots, planned, b);
+    const rows = slots.map((r) => { const id = c[r.key]; return { ...r, id, status: !id ? 'open' : a[r.key] === id ? 'done' : b[r.key] === id ? 'inprog' : 'planned' }; });
+    const counted = rows.filter((r) => r.status === 'done' || r.status === 'inprog').length, inPlan = rows.filter((r) => r.status === 'planned').length;
+    out.push({ slug, title: mn.title.replace(/ Minor$/, ''), source: mn.source, rows, total: rows.length, counted, inPlan, away: rows.length - counted });
+  }
+  return out.sort((x, y) => x.away - y.away || y.counted - x.counted || x.title.localeCompare(y.title));
+}
+function progress() {
+  const sm = studentOf(), { done, inprog, planned } = courseLists();
   const cr = (ids, list) => ids.reduce((n, id) => n + (list?.find?.((c) => c.id === id)?.credits ?? courseCredits(id)), 0);
   const credits = { done: cr(done, sm.completed), inprog: cr(inprog), planned: cr(planned) };
   const run = (slots) => {
@@ -339,6 +393,29 @@ function pie(parts, label) {
     return `<path d="M90 90 L${pt(a0)} A${R} ${R} 0 ${frac > 0.5 ? 1 : 0} 1 ${pt(a1)} Z" fill="${p.color}" stroke="#fff" stroke-width="2"/>`;
   }).join('');
   return `<svg viewBox="0 0 180 180" width="240" height="240" role="img" aria-label="${esc(label)}">${slices}</svg>`;
+}
+const classes = (n) => `${n} class${n === 1 ? '' : 'es'}`;
+function minorsHtml() {
+  const all = minorsProgress(); if (!all.length) return '';
+  const hint = (x) => (x.item.options.length > 1 && !x.item.pattern ? `Choose from ${x.item.options.slice(0, 4).map(esc).join(', ')}${x.item.options.length > 4 ? ` and ${x.item.options.length - 4} more` : ''}` : x.item.pattern ? 'Any matching class' : 'Not taken yet');
+  const card = (m) => {
+    const mine = m.rows.filter((r) => r.status === 'done' || r.status === 'inprog'), need = m.rows.filter((r) => r.status === 'planned' || r.status === 'open');
+    const headline = m.away ? `${classes(m.away)} away` : 'Requirements covered';
+    const sub = m.away && m.inPlan === m.away ? `Your 4-year plan covers the rest (${m.inPlan} of ${m.away}).` : m.inPlan ? `${m.inPlan} of those ${m.away} ${m.inPlan === 1 ? 'is' : 'are'} already in your 4-year plan.` : '';
+    const label = `${m.title} minor: ${m.counted} of ${m.total} classes taken or in progress, ${m.inPlan} in your plan, ${m.total - m.counted - m.inPlan} still to go`;
+    return `<li class="minor"><div class="mhead"><h3>${esc(m.title)}</h3><span class="maway ${m.away ? '' : 'zero'}">${headline}</span></div>
+      <div class="mbar" role="img" aria-label="${esc(label)}">${['done', 'inprog', 'planned', 'open'].flatMap((k) => m.rows.filter((r) => r.status === k)).map((r) => `<span style="background:${STATUS[r.status][1]}"></span>`).join('')}</div>
+      <p class="msub"><b>${m.counted} of ${m.total}</b> classes done or in progress${mine.length ? `: ${mine.map((r) => esc(r.id)).join(', ')}` : ''}.${sub ? ' ' + sub : ''}</p>
+      ${need.length ? `<ul class="mneed">${need.map((r) => `<li><span class="pill ${r.status}">${r.status === 'planned' ? 'In your plan' : 'Still to go'}</span> <span>${r.id ? `<b>${esc(r.id)}</b> ${esc(courseName(r.id))}` : `<b>${esc(r.name)}</b><br><small>${hint(r)}</small>`}</span></li>`).join('')}</ul>` : ''}
+      <div class="mfoot">${need.some((r) => r.status === 'open') ? `<button class="btn small" data-act="findmin" data-id="${m.slug}">Find classes for this minor</button>` : ''}<a href="${esc(m.source)}" target="_blank" rel="noopener">Official requirements<span class="sr"> for the ${esc(m.title)} minor (opens in a new tab)</span></a></div></li>`;
+  };
+  const started = all.filter((m) => m.counted > 0), rest = all.filter((m) => !m.counted), SHOW = 6;
+  return `<section aria-labelledby="min-h"><div class="ghead"><h2 class="sec" id="min-h">Minors you're close to</h2><span class="gcount">${started.length ? `${started.length} started` : 'none started yet'}</span></div>
+    <p class="muted mintro">A minor is usually 5 classes. This counts classes you've finished, are taking now, and have in your 4-year plan toward each minor, so you can see which ones are within reach.</p>
+    ${started.length ? `<ul class="minorlist">${started.slice(0, SHOW).map(card).join('')}</ul>` : '<p class="muted">None of your classes count toward a minor yet.</p>'}
+    ${started.length > SHOW ? `<details class="mmore"><summary>${started.length - SHOW} more minor${started.length - SHOW === 1 ? '' : 's'} you've started</summary><ul class="minorlist">${started.slice(SHOW).map(card).join('')}</ul></details>` : ''}
+    ${rest.length ? `<details class="mmore"><summary>${rest.length} minors with no classes counted yet</summary><ul class="mplain">${rest.map((m) => `<li><b>${esc(m.title)}</b> <span>${classes(m.away)} away</span></li>`).join('')}</ul></details>` : ''}
+    <p class="hint">Only minors whose requirements the UNC catalog spells out as named courses or number ranges are counted here (${all.length}${MINORS ? ` of ${Object.keys(MINORS).length}` : ''} minors); the rest list electives in words that can't be checked automatically. Minors in the same field as your major are left out. Some minors limit how many classes can also count toward your major, so confirm with the minor's advisor.</p></section>`;
 }
 function renderProgress() {
   const sm = studentOf(), p = progress();
@@ -367,6 +444,7 @@ function renderProgress() {
         <ul class="legend">${['done', 'inprog', 'planned', 'open'].map((k) => `<li><span class="sw" style="background:${STATUS[k][1]}" aria-hidden="true"></span><span>${STATUS[k][0]}</span><b>${n(k)}</b></li>`).join('')}</ul>
         <div class="crbar" role="img" aria-label="Credits: ${cr.done} completed, ${cr.inprog} in progress, ${cr.planned} planned, ${cr.open} to go, out of ${REQUIRED_CREDITS}">${seg('done', cr.done)}${seg('inprog', cr.inprog)}${seg('planned', cr.planned)}${seg('open', Math.max(0, REQUIRED_CREDITS - haveCr))}</div>
         <p class="crtext">${haveCr} of ${REQUIRED_CREDITS} credits counting this semester and your plan</p></div></section>
+    ${minorsHtml()}
     ${groups.map((g) => { const rs = p.reqs.filter((r) => r.group === g), d = rs.filter((r) => r.status === 'done').length; return `<div class="ghead"><h2 class="sec">${esc(g)}</h2><span class="gcount">${d} of ${rs.length} done</span></div><ul class="caplist">${rs.map((x) => `<li class="cap ${x.status}"><span class="capn"><span class="pill ${x.status}">${STATUS[x.status][0]}</span><b>${esc(x.name)}</b><small>${detail(x)}</small>${alt(x)}</span>${x.status === 'open' ? `<button class="btn small" data-act="${x.major ? 'findmaj' : 'findfc'}" data-id="${x.key}">Find classes</button>` : ''}</li>`).join('')}</ul>`; }).join('')}
     <div class="ghead"><h2 class="sec">Not tracked yet</h2></div>
     <p class="muted">${[...NOT_TRACKED, ...p.untracked].map(esc).join(' · ')}</p>
@@ -406,6 +484,7 @@ function classRow(id, i, sec, excluded, cover) {
     const opts = c.secs.map((s) => `<option value="${s.classNo}" ${pinned === s.classNo ? 'selected' : ''}>${esc(s.section)} · ${esc(meetText(s))} · ${esc(seatText(s))} · ${esc(stars(s.inst))}</option>`).join('');
     body = `<div class="cbody" id="cb-${k}">
       ${sec ? `<p><span class="muted">Class number</span> ${esc(sec.classNo)} · ${sec.hours ? sec.hours + ' credits · ' : ''}${esc(modeText(sec))}<br><span class="muted">Meets</span> ${esc(sec.dates)}</p>` : ''}
+      ${DESC?.[id] ? `<p class="cdesc"><span class="muted">About</span> ${esc(DESC[id])}</p>` : ''}
       ${focusOf(id).length ? `<p><span class="muted">Focus capacity</span> ${focusOf(id).map((g) => esc(FOCUS[g])).join(', ')}</p>` : ''}
       ${issue ? `<p>${esc(issue)}</p>` : ''}
       <div class="actions"><label>Section <select data-change="pin" data-id="${esc(id)}" id="sp-${k}"><option value="">Any section (try them all)</option>${opts}</select></label>
@@ -471,7 +550,7 @@ function renderApp() {
     <label class="tb check"><input type="checkbox" data-change="pref" data-k="full" id="pf-full" ${p.full ? 'checked' : ''}> Include full classes</label>
     ${st.picks.length ? `<span class="tb-end"><button class="btn small" data-act="clear">Clear all</button></span>` : ''}</div>`;
 
-  const add = `<div class="addbox"><label for="q">Add a class to consider</label>${filtersHtml()}<input type="search" placeholder="Code or name, like COMP 210 or statistics" value="${esc(ui.q)}" data-input="q" id="q" autocomplete="off"><div id="results" aria-live="polite">${resultsHtml()}</div></div>`;
+  const add = `<div class="addbox"><label for="q">Add a class to consider</label>${filtersHtml()}<input type="search" placeholder="Code, name or description, like COMP 210 or cats" value="${esc(ui.q)}" data-input="q" id="q" autocomplete="off"><div id="results" aria-live="polite">${resultsHtml()}</div></div>`;
   const n = st.picks.length;
   return `<div class="tscreen">${toolbar}
     <div class="thead"><h1 id="term-h">${TERMS[0].label}</h1><span class="muted">${n} class${n === 1 ? '' : 'es'} considered${n && n < 10 ? ' · add a few more for more options' : ''} · ${st.must.length} must-have</span></div>
@@ -664,6 +743,12 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'findfc': st.tab = 'sched'; ui.only = null; ui.fc = id; ui.subj = ''; ui.q = ''; save(); render(); document.getElementById('f-fc')?.scrollIntoView({ block: 'center' }); break;
+    case 'findmin': {
+      const m = minorsProgress().find((x) => x.slug === id); if (!m) break;
+      const open = m.rows.filter((r) => r.status === 'open');
+      ui.only = { name: `${m.title} minor`, ids: DATA.list.filter((c) => open.some((r) => slotFits(r, c.id))).map((c) => c.id) };
+      st.tab = 'sched'; ui.fc = ''; ui.subj = ''; ui.q = ''; save(); render(); document.getElementById('f-fc')?.scrollIntoView({ block: 'center' }); break;
+    }
     case 'clearfilters': ui.subj = ''; ui.fc = ''; ui.only = null; render(); break;
     case 'findmaj': {
       const slot = progress().reqs.find((x) => x.key === id); if (!slot) break;
