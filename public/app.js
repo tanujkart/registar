@@ -444,11 +444,11 @@ function renderProgress() {
         <ul class="legend">${['done', 'inprog', 'planned', 'open'].map((k) => `<li><span class="sw" style="background:${STATUS[k][1]}" aria-hidden="true"></span><span>${STATUS[k][0]}</span><b>${n(k)}</b></li>`).join('')}</ul>
         <div class="crbar" role="img" aria-label="Credits: ${cr.done} completed, ${cr.inprog} in progress, ${cr.planned} planned, ${cr.open} to go, out of ${REQUIRED_CREDITS}">${seg('done', cr.done)}${seg('inprog', cr.inprog)}${seg('planned', cr.planned)}${seg('open', Math.max(0, REQUIRED_CREDITS - haveCr))}</div>
         <p class="crtext">${haveCr} of ${REQUIRED_CREDITS} credits counting this semester and your plan</p></div></section>
-    ${minorsHtml()}
     ${groups.map((g) => { const rs = p.reqs.filter((r) => r.group === g), d = rs.filter((r) => r.status === 'done').length; return `<div class="ghead"><h2 class="sec">${esc(g)}</h2><span class="gcount">${d} of ${rs.length} done</span></div><ul class="caplist">${rs.map((x) => `<li class="cap ${x.status}"><span class="capn"><span class="pill ${x.status}">${STATUS[x.status][0]}</span><b>${esc(x.name)}</b><small>${detail(x)}</small>${alt(x)}</span>${x.status === 'open' ? `<button class="btn small" data-act="${x.major ? 'findmaj' : 'findfc'}" data-id="${x.key}">Find classes</button>` : ''}</li>`).join('')}</ul>`; }).join('')}
     <div class="ghead"><h2 class="sec">Not tracked yet</h2></div>
     <p class="muted">${[...NOT_TRACKED, ...p.untracked].map(esc).join(' · ')}</p>
-    <p class="hint">The catalog doesn't tag classes for the general-education items listed here, and the major's page doesn't name specific courses for the rest, so they aren't in the chart. Major requirements come from the major's page in UNC's catalog. A class can count toward one general-education requirement and one major requirement, but not two of either. Confirm in Tar Heel Tracker.</p></div>`;
+    <p class="hint">The catalog doesn't tag classes for the general-education items listed here, and the major's page doesn't name specific courses for the rest, so they aren't in the chart. Major requirements come from the major's page in UNC's catalog. A class can count toward one general-education requirement and one major requirement, but not two of either. Confirm in Tar Heel Tracker.</p>
+    ${minorsHtml()}</div>`;
 }
 
 /* ---------- views ---------- */
