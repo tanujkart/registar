@@ -663,3 +663,8 @@ button.chip.open:hover{border-style:solid}
 .mplain { list-style: none; margin: 0; padding: 0; columns: 2 280px; font-size: var(--fs-sm); }
 .mplain li { padding: 4px 0; break-inside: avoid; }
 .mplain span { color: var(--muted); }
+
+/* ---------- logo ---------- */
+.brand { display: inline-flex; align-items: center; gap: 10px; }
+.brand .logo { display: block; border-radius: 8px; }
+.land-l .brand .logo { width: 40px; height: 40px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .35); }

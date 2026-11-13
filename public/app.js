@@ -700,7 +700,7 @@ const TABS = [['sched', 'Semester Scheduler'], ['prog', 'Graduation Progress'], 
 const icon = (k) => `<svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k]}</svg>`;
 function renderLanding() {
   const pick = (s) => `<button class="pick" data-act="start" data-id="${s.id}"><span class="av" aria-hidden="true">${esc(s.name.split(' ').map((x) => x[0]).join(''))}</span><span class="pk"><b>${esc(s.name)}</b><em>${esc(s.year)}</em><span>${esc(s.blurb)}</span></span></button>`;
-  root.innerHTML = `<main id="main" tabindex="-1" class="land"><div class="land-l"><div class="brand">Regi<b>STAR</b></div><h1 class="sr">RegiSTAR, semester planner</h1><p>Build next semester's schedule from real UNC sections, and see how close you are to graduating.</p></div>
+  root.innerHTML = `<main id="main" tabindex="-1" class="land"><div class="land-l"><div class="brand"><img src="logo.svg" alt="" width="30" height="30" class="logo"><span>Regi<b>STAR</b></span></div><h1 class="sr">RegiSTAR, semester planner</h1><p>Build next semester's schedule from real UNC sections, and see how close you are to graduating.</p></div>
     <div class="land-r"><h2>Pick a sample student</h2>${Object.values(SAMPLES).map(pick).join('')}
       <p class="hint">Sample students stand in until Tar Heel Tracker import is ready. Their classes are real UNC courses.</p></div></main>`;
 }
@@ -712,7 +712,7 @@ function render() {
   const body = loadError
     ? `<div class="note err"><h2>Couldn't load the class data</h2><p>${esc(loadError)}. Run <code>node scrape/scrape.js "2027 Spring"</code> and reload.</p></div>`
     : !DATA ? '<p class="muted">Loading classes…</p>' : tab === 'prog' ? renderProgress() : tab === 'plan' ? renderPlan() : renderApp();
-  root.innerHTML = `<div id="app"><header class="top"><div class="brand">Regi<b>STAR</b></div><div class="who">${ui.saveError ? '<span class="saved bad">Not saved</span>' : ''}${st.student ? `<span class="name">${esc(studentOf().name)}</span><button class="btn small" data-act="switch">Switch student</button>` : ''}</div></header>
+  root.innerHTML = `<div id="app"><header class="top"><div class="brand"><img src="logo.svg" alt="" width="30" height="30" class="logo"><span>Regi<b>STAR</b></span></div><div class="who">${ui.saveError ? '<span class="saved bad">Not saved</span>' : ''}${st.student ? `<span class="name">${esc(studentOf().name)}</span><button class="btn small" data-act="switch">Switch student</button>` : ''}</div></header>
     <div class="shell"><nav class="sidenav" aria-label="Main"><div role="tablist" aria-orientation="vertical" aria-label="Sections">${TABS.map(([k, l]) => `<button role="tab" id="tab-${k}" aria-selected="${tab === k}" aria-controls="main" tabindex="${tab === k ? 0 : -1}" data-act="tab" data-id="${k}">${icon(k)}<span>${l}</span></button>`).join('')}</div></nav>
     <main class="page" id="main" role="tabpanel" aria-labelledby="tab-${tab}" tabindex="-1">${body}</main></div></div>`;
   if (id) { const el = document.getElementById(id); if (el) { el.focus(); if (caret !== null && el.setSelectionRange) el.setSelectionRange(caret, caret); } }
